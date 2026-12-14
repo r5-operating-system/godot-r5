@@ -11,7 +11,9 @@ Step G0: Godot runs headless (`--headless`): GDScript, files, threads, sockets a
 
 Step G1: one window, drawn with Vulkan.
 
-Step G2: keyboard, mouse, cursor, clipboard, input methods and game controllers. Sound comes in step G3.
+Step G2: keyboard, mouse, cursor, clipboard, input methods and game controllers.
+
+Step G3: sound and the microphone.
 
 ## Build
 
@@ -51,6 +53,15 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 - Clipboard: `be_clipboard`, `text/plain` in UTF-8, as Haiku's own programs.
 - Input methods: while Godot asks for one (a focused `LineEdit`), the view is `B_INPUT_METHOD_AWARE` and takes `B_INPUT_METHOD_EVENT` the way `BTextView` does: text not yet confirmed is `ime_get_text()`, confirmed text is typed, and a location request is answered with the place Godot gives. Otherwise input_server types for the view, dead keys included.
 - Game controllers: `JoypadR5` (`joypad_r5.cpp`, the Be side in `r5_joypad.cpp`) uses R5's Game Kit, `BGameController` in libr5game, read once a frame on the main thread as `JoypadSDL` is on the other desktops. A controller with a mapping reports the standard layout, which has Godot's order; one without reports its raw axes, buttons and first hat, with SDL's GUID so Godot's own database can map it. Rumble, motion sensors and plugging in and out come from the same class.
+
+## Sound
+
+`AudioDriverMediaKit` (`audio_driver_media_kit.cpp`, the Haiku side in `r5_audio.cpp`) is Haiku's Media Kit, in the shape of Godot's CoreAudio driver, which the system also calls back:
+
+- Out: a `BSoundPlayer` connected to the system mixer, as the old Godot 3 Haiku port and SDL's Haiku backend do. It asks for the project's mix rate (`audio/driver/mix_rate`), stereo 32-bit integers (Godot's own samples) and buffers of the project's output latency; the mixer may take another format, and each buffer is filled in the one it comes in. The mixer mixes the game with the other programs, converts to what the output plays and shows the game under its project name, with its own volume. `get_latency()` is the node's latency to the output (`BSoundPlayer::Latency()`) plus one buffer. While Godot holds the driver's lock, a buffer stays silent rather than waiting (as CoreAudio).
+- One output, "Default": the person picks the speakers or headphones in Settings, Media, as for every Haiku program.
+- In (Godot's audio capture, `AudioStreamMicrophone`): a `BMediaRecorder` on the system's audio input, connected the way Haiku's SoundRecorder does, in the input's own format. The samples go to Godot's input buffer as stereo; Godot resamples from `get_input_mix_rate()`. The project setting `audio/driver/enable_input` turns it on, as on the other platforms.
+- Without a media_server Godot falls back to its Dummy driver.
 
 ## Folders
 

@@ -273,4 +273,5 @@ OS_R5::OS_R5() {
 	main_loop = nullptr;
 
 	DisplayServerR5::register_r5_driver();
+	AudioDriverManager::add_driver(&driver_media_kit);
 }
