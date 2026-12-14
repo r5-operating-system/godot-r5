@@ -78,7 +78,7 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 
 ## The program and its threads
 
-- `shell_open()` does what Haiku's `open` command does, inside the program (`r5_platform_open()` in `r5_system.cpp`): a path or `file://` URL goes to Tracker, which opens the file with its preferred program and a folder in a window; another URL opens with the program for its scheme (`BUrl::OpenWithPreferredApplication()`). `move_to_trash()` does what `trash` and Tracker do: into the Trash of the file's volume, with the original place in the attribute `_trk/original_path`, so Tracker can put it back. Both first ran the commands as child processes; in QEMU both reported failure, and the native calls give a Haiku status that says why.
+- `shell_open()` runs Haiku's `open` (a path or `file://` URL opens with the file's preferred program, a folder in Tracker; another URL with the program for its scheme), as the Linux port runs `xdg-open`. `move_to_trash()` runs Haiku's `trash`, which writes the original place, so Tracker can put it back. A failure says whether the command could not be started or what it exited with.
 - System fonts: the faces in the four font folders app_server reads (`B_SYSTEM_FONTS_DIRECTORY` and the others), read once with Godot's own FreeType; Haiku has no public call that gives a font's file. `sans-serif`, `serif` and `monospace` are the Noto families, Haiku's defaults.
 - Light or dark comes from the panel background (`ui_color(B_PANEL_BACKGROUND_COLOR)`), the accent colour from the control highlight; `B_COLORS_UPDATED` tells Godot when they change.
 
