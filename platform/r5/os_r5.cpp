@@ -255,39 +255,38 @@ Error OS_R5::get_entropy(uint8_t *r_buffer, int p_bytes) {
 	return OK;
 }
 
-// Haiku's own `open` command, as the Linux port runs xdg-open: a path or a
-// file:// URL opens with the file's preferred program (a folder in
-// Tracker), other URLs with the program for their scheme (src/bin/open.cpp).
+// As Haiku's own `open` command (src/bin/open.cpp), but in this program,
+// without a child process: a path or a file:// URL opens with the file's
+// preferred program (a folder in Tracker), another URL with the program
+// for its scheme. OS::shell_show_in_file_manager() passes "file://" and
+// the path as it is.
 Error OS_R5::shell_open(const String &p_uri) {
 	String target = p_uri;
 	if (target.begins_with("file://")) {
-		target = target.substr(7).uri_file_decode();
+		target = target.substr(7);
+		if (!target.begins_with("/")) {
+			// file://host/path is not a local file.
+			return ERR_INVALID_PARAMETER;
+		}
+		if (target.contains("%") && !FileAccess::exists(target) && !DirAccess::dir_exists_absolute(target)) {
+			target = target.uri_file_decode();
+		}
 	}
-	List<String> args;
-	args.push_back(target);
-	int exit_code = 0;
-	const Error err = execute("open", args, nullptr, &exit_code);
-	if (err != OK) {
-		return err;
-	}
-	return exit_code == 0 ? OK : FAILED;
+	const int32_t status = r5_platform_open(target.utf8().get_data());
+	ERR_FAIL_COND_V_MSG(status != 0, FAILED, vformat("Cannot open \"%s\": %s.", p_uri, String::utf8(r5_platform_status_text(status))));
+	return OK;
 }
 
-// Haiku's `trash` command (src/bin/trash.cpp): into the volume's Trash,
-// with the original place written down, so Tracker can put it back.
+// As Haiku's `trash` (src/bin/trash.cpp) and Tracker: into the volume's
+// Trash, with the original place written down, so Tracker can put it back.
 Error OS_R5::move_to_trash(const String &p_path) {
 	String path = p_path;
-	if (path.ends_with("/") && path.length() > 1) {
+	if (path.length() > 1 && path.ends_with("/")) {
 		path = path.substr(0, path.length() - 1);
 	}
-	List<String> args;
-	args.push_back(path);
-	int exit_code = 0;
-	const Error err = execute("trash", args, nullptr, &exit_code);
-	if (err != OK) {
-		return err;
-	}
-	return exit_code == 0 ? OK : FAILED;
+	const int32_t status = r5_platform_move_to_trash(path.utf8().get_data());
+	ERR_FAIL_COND_V_MSG(status != 0, FAILED, vformat("Cannot move \"%s\" to the Trash: %s.", p_path, String::utf8(r5_platform_status_text(status))));
+	return OK;
 }
 
 #ifdef MODULE_FREETYPE_ENABLED
