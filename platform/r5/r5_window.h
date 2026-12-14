@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 // The Haiku side of DisplayServerR5: the BApplication, the BWindow with its
 // BView, and the screens. Only plain types cross this header, so Godot's
@@ -31,6 +32,28 @@ enum WindowEventType {
 	WINDOW_EVENT_CLOSE_REQUEST, // the close button, or Quit from the Deskbar
 	WINDOW_EVENT_MINIMIZED, // flag: minimised (true) or restored (false)
 	WINDOW_EVENT_VISIBLE, // flag: shown on the current workspace
+	// Input (step G2). modifiers: PhysicalModifier bits (r5_input.h).
+	// A key: key (Haiku's raw code), flag (down), echo (a repeat), text
+	// (the key's characters with the modifiers, UTF-8; empty for a key
+	// without any).
+	WINDOW_EVENT_KEY,
+	// The pointer moved: fx, fy in the view; dx, dy how far, when the
+	// pointer is captured (the view sends it back to its centre);
+	// buttons; pressure (-1: not a pen).
+	WINDOW_EVENT_MOUSE_MOTION,
+	// Buttons went down or up: fx, fy; buttons (all that are down now,
+	// Haiku's bits); changed (the bits that changed); clicks (2 for a
+	// double click).
+	WINDOW_EVENT_MOUSE_BUTTON,
+	// The wheel: dx, dy as Haiku gives them (positive y: down); fx, fy.
+	WINDOW_EVENT_MOUSE_WHEEL,
+	WINDOW_EVENT_MOUSE_ENTER,
+	WINDOW_EVENT_MOUSE_EXIT,
+	// An input method (B_INPUT_METHOD_EVENT): text not yet confirmed, with
+	// the selection in characters (selection_start, selection_length).
+	WINDOW_EVENT_IME_UPDATE,
+	// The confirmed text of an input method.
+	WINDOW_EVENT_IME_COMMIT,
 };
 
 struct WindowEvent {
@@ -40,7 +63,35 @@ struct WindowEvent {
 	int32_t width = 0;
 	int32_t height = 0;
 	bool flag = false;
+
+	// Input.
+	float fx = 0;
+	float fy = 0;
+	float dx = 0;
+	float dy = 0;
+	float pressure = -1;
+	uint32_t key = 0;
+	uint32_t modifiers = 0;
+	uint32_t buttons = 0;
+	uint32_t changed = 0;
+	int32_t clicks = 0;
+	bool echo = false;
+	int32_t selection_start = 0;
+	int32_t selection_length = 0;
+	std::string text;
 };
+
+// Godot's mouse modes (DisplayServerEnums::MouseMode, same order).
+enum MouseMode {
+	MOUSE_VISIBLE,
+	MOUSE_HIDDEN,
+	MOUSE_CAPTURED,
+	MOUSE_CONFINED,
+	MOUSE_CONFINED_HIDDEN,
+};
+
+// Godot's cursor shapes (DisplayServerEnums::CursorShape, same order).
+static const int kCursorShapeCount = 17;
 
 class Window;
 
@@ -87,6 +138,26 @@ bool window_is_active(Window *p_window);
 bool window_is_visible(Window *p_window);
 // The index of the screen the window is on (BScreen(BWindow*)).
 int window_screen(Window *p_window);
+
+// Input (step G2).
+// Hidden, captured or confined as Godot's modes say. Captured: the pointer
+// is hidden and kept at the view's centre, and motion events carry how far
+// it moved. Confined: the pointer is kept inside the view. Both only while
+// the window is active.
+void window_set_mouse_mode(Window *p_window, MouseMode p_mode);
+// Moves the pointer to a place in the view.
+void window_warp_mouse(Window *p_window, int32_t p_x, int32_t p_y);
+// The cursor over the view: one of Godot's shapes (BCursor's system
+// cursors), or the picture set for that shape.
+void window_set_cursor_shape(Window *p_window, int p_shape);
+// A picture for a shape: p_rgba is width*height pixels, 4 bytes each
+// (red, green, blue, alpha). p_rgba nullptr puts back the system cursor.
+void window_set_custom_cursor(Window *p_window, int p_shape, const uint8_t *p_rgba, int32_t p_width, int32_t p_height, int32_t p_hot_x, int32_t p_hot_y);
+// Input method: on, the view says it is B_INPUT_METHOD_AWARE and gets the
+// text not yet confirmed; off, input methods type into it as keys.
+void window_set_ime_active(Window *p_window, bool p_active);
+// Where the text cursor is in the view, for the input method's window.
+void window_set_ime_position(Window *p_window, int32_t p_x, int32_t p_y);
 
 // Screens, through BScreen: count, frame, and refresh rate in Hz (from the
 // mode's pixel clock and totals; 0 when unknown).

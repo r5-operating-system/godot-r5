@@ -6,6 +6,7 @@
 #include "servers/display/display_server.h"
 
 class InputEvent;
+class InputEventWithModifiers;
 class NativeMenu;
 
 #ifdef RD_ENABLED
@@ -15,6 +16,7 @@ class RenderingContextDriver;
 
 namespace r5_platform {
 class Window;
+struct WindowEvent;
 }
 
 // The display server of R5: one BWindow with one BView, drawn with Vulkan
@@ -47,6 +49,23 @@ class DisplayServerR5 : public DisplayServer {
 	String rendering_driver;
 	NativeMenu *native_menu = nullptr;
 
+	// Input (step G2), as DisplayServerX11 keeps it.
+	DisplayServerEnums::MouseMode mouse_mode = DisplayServerEnums::MOUSE_MODE_VISIBLE;
+	DisplayServerEnums::MouseMode mouse_mode_base = DisplayServerEnums::MOUSE_MODE_VISIBLE;
+	DisplayServerEnums::MouseMode mouse_mode_override = DisplayServerEnums::MOUSE_MODE_VISIBLE;
+	bool mouse_mode_override_enabled = false;
+	DisplayServerEnums::CursorShape cursor_shape = DisplayServerEnums::CURSOR_ARROW;
+	struct CustomCursor {
+		Ref<Resource> resource;
+		Vector2 hotspot;
+	};
+	CustomCursor custom_cursors[DisplayServerEnums::CURSOR_MAX];
+	BitField<MouseButtonMask> last_button_state = MouseButtonMask::NONE;
+	Point2 last_mouse_pos;
+	bool last_mouse_pos_valid = false;
+	String ime_text;
+	Vector2i ime_selection;
+
 #ifdef RD_ENABLED
 	RenderingContextDriver *rendering_context = nullptr;
 	RenderingDevice *rendering_device = nullptr;
@@ -58,9 +77,45 @@ class DisplayServerR5 : public DisplayServer {
 	void _update_window_rect(const Rect2i &p_rect);
 	void _apply_size_limits();
 
+	void _mouse_update_mode();
+	void _set_modifiers(const Ref<InputEventWithModifiers> &p_event, uint32_t p_modifiers) const;
+	void _key_event(const r5_platform::WindowEvent &p_event);
+	void _mouse_button_event(const r5_platform::WindowEvent &p_event);
+	void _mouse_motion_event(const r5_platform::WindowEvent &p_event);
+	void _mouse_wheel_event(const r5_platform::WindowEvent &p_event);
+	void _ime_commit(const String &p_text);
+
 public:
 	virtual bool has_feature(DisplayServerEnums::Feature p_feature) const override;
 	virtual String get_name() const override;
+
+	virtual void mouse_set_mode(DisplayServerEnums::MouseMode p_mode) override;
+	virtual DisplayServerEnums::MouseMode mouse_get_mode() const override;
+	virtual void mouse_set_mode_override(DisplayServerEnums::MouseMode p_mode) override;
+	virtual DisplayServerEnums::MouseMode mouse_get_mode_override() const override;
+	virtual void mouse_set_mode_override_enabled(bool p_override_enabled) override;
+	virtual bool mouse_is_mode_override_enabled() const override;
+
+	virtual void warp_mouse(const Point2i &p_position) override;
+	virtual Point2i mouse_get_position() const override;
+	virtual BitField<MouseButtonMask> mouse_get_button_state() const override;
+
+	virtual void cursor_set_shape(DisplayServerEnums::CursorShape p_shape) override;
+	virtual DisplayServerEnums::CursorShape cursor_get_shape() const override;
+	virtual void cursor_set_custom_image(const Ref<Resource> &p_cursor, DisplayServerEnums::CursorShape p_shape = DisplayServerEnums::CURSOR_ARROW, const Vector2 &p_hotspot = Vector2()) override;
+
+	virtual Point2i ime_get_selection() const override;
+	virtual String ime_get_text() const override;
+
+	virtual Key keyboard_get_keycode_from_physical(Key p_keycode) const override;
+	virtual Key keyboard_get_label_from_physical(Key p_keycode) const override;
+
+	virtual void clipboard_set(const String &p_text) override;
+	virtual String clipboard_get() const override;
+	virtual bool clipboard_has() const override;
+
+	virtual void window_set_ime_active(const bool p_active, DisplayServerEnums::WindowID p_window = DisplayServerEnums::MAIN_WINDOW_ID) override;
+	virtual void window_set_ime_position(const Point2i &p_pos, DisplayServerEnums::WindowID p_window = DisplayServerEnums::MAIN_WINDOW_ID) override;
 
 	virtual int get_screen_count() const override;
 	virtual int get_primary_screen() const override;

@@ -11,6 +11,10 @@ common_r5 = [
     "dir_access_r5.cpp",
     "display_server_r5.cpp",
     "r5_window.cpp",
+    "r5_input.cpp",
+    "key_mapping_r5.cpp",
+    "r5_joypad.cpp",
+    "joypad_r5.cpp",
 ]
 
 if env["vulkan"]:

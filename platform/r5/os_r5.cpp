@@ -5,6 +5,7 @@
 
 #include "dir_access_r5.h"
 #include "display_server_r5.h"
+#include "joypad_r5.h"
 #include "r5_system.h"
 
 #include "core/io/dir_access.h"
@@ -38,7 +39,13 @@ void OS_R5::initialize() {
 }
 
 void OS_R5::initialize_joypads() {
-	// Game controllers come with BGameController (libr5game) in step G4.
+	// R5's Game Kit (BGameController in libr5game), as JoypadSDL on the
+	// other desktops.
+	joypad = memnew(JoypadR5);
+	if (joypad->initialize() != OK) {
+		memdelete(joypad);
+		joypad = nullptr;
+	}
 }
 
 void OS_R5::finalize() {
@@ -46,6 +53,10 @@ void OS_R5::finalize() {
 		memdelete(main_loop);
 	}
 	main_loop = nullptr;
+	if (joypad) {
+		memdelete(joypad);
+		joypad = nullptr;
+	}
 }
 
 MainLoop *OS_R5::get_main_loop() const {
@@ -247,6 +258,9 @@ void OS_R5::run() {
 		GodotProfileFrameMark;
 		GodotProfileZone("OS_R5::run");
 		DisplayServer::get_singleton()->process_events();
+		if (joypad) {
+			joypad->process_events();
+		}
 		if (Main::iteration()) {
 			break;
 		}
