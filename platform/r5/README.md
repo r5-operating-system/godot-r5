@@ -7,7 +7,9 @@ The platform port of Godot for [R5 Operating System](https://github.com/r5-opera
 
 ## Status
 
-Step G0: a headless build. Godot starts without a window (the headless display server, the Dummy audio driver), runs GDScript, and uses files, threads, sockets and Jolt physics. The window and Vulkan (`VK_RFIVE_view_surface`) come in step G1.
+Step G0: Godot runs headless (`--headless`): GDScript, files, threads, sockets and Jolt physics, with the Dummy audio driver.
+
+Step G1: one window, drawn with Vulkan. Input (keyboard, mouse, gamepads) comes in step G2 and sound in G3.
 
 ## Build
 
@@ -21,7 +23,21 @@ scons platform=r5 target=template_debug arch=x86_64 \
 	disable_path_overrides=no module_raycast_enabled=no
 ```
 
+The build needs R5's `vulkan_r5.h` in `thirdparty/vulkan/include/vulkan/` next to `vulkan_core.h` (`scripts/build-godot.sh` copies it from r5os `distro/vulkan/include/vulkan/`). It is not committed here because R5 owns it.
+
 `module_raycast_enabled=no`: Embree does not know Haiku yet (it sets its `__UNIX__` paths only for Linux, FreeBSD, Cygwin and macOS, `thirdparty/embree/common/sys/platform.h`). Without it occlusion culling is not available.
+
+## The window
+
+`DisplayServerR5` (`display_server_r5.h`) has one window; Godot draws its own sub-windows inside it, as on Android. The Haiku side is in `r5_window.cpp`, the only file here besides `r5_system.cpp` that includes Be headers:
+
+- The `BApplication` runs on a thread of its own, as in SDL's Haiku backend. Each `BWindow` runs on its own thread too. Neither calls into Godot: the window's hooks (`FrameMoved`, `FrameResized`, `WindowActivated`, `Minimize`, `Zoom`, `WorkspaceActivated`, `WorkspacesChanged`, `QuitRequested`) queue an event, and `process_events()` takes the events on Godot's main thread.
+- The close button and Quit from the Deskbar are a close request; the game decides.
+- Full screen is Haiku MediaPlayer's way (`MainWin::_ToggleFullscreen()`): the window's content area covers `BScreen::Frame()`, with the tab and border outside the screen. The screen's resolution never changes, also not for exclusive full screen. Maximised is Haiku's zoom (`BWindow::Zoom()`), which keeps clear of the Deskbar.
+- Screens, their refresh rate and their DPI come from `BScreen` (`GetMode()`, `GetMonitorInfo()`).
+- While the window is minimised or on another workspace, `window_can_draw()` is false and Godot does not draw.
+
+`RenderingContextDriverVulkanR5` makes the surface with `vkCreateViewSurfaceRFIVE()` on the window's `BView`, looked up with `vkGetInstanceProcAddr()` as R5's VulkanTeapot does. Vulkan itself is R5's loader, `libvulkan.so.1`, which Godot's volk opens.
 
 ## Folders
 

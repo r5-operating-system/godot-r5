@@ -4,6 +4,7 @@
 #include "os_r5.h"
 
 #include "dir_access_r5.h"
+#include "display_server_r5.h"
 #include "r5_system.h"
 
 #include "core/io/dir_access.h"
@@ -256,4 +257,6 @@ void OS_R5::run() {
 
 OS_R5::OS_R5() {
 	main_loop = nullptr;
+
+	DisplayServerR5::register_r5_driver();
 }
