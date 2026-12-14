@@ -9,7 +9,9 @@ The platform port of Godot for [R5 Operating System](https://github.com/r5-opera
 
 Step G0: Godot runs headless (`--headless`): GDScript, files, threads, sockets and Jolt physics, with the Dummy audio driver.
 
-Step G1: one window, drawn with Vulkan. Input (keyboard, mouse, gamepads) comes in step G2 and sound in G3.
+Step G1: one window, drawn with Vulkan.
+
+Step G2: keyboard, mouse, cursor, clipboard, input methods and game controllers. Sound comes in step G3.
 
 ## Build
 
@@ -18,8 +20,8 @@ From a Linux host with a Haiku x86_64 cross toolchain and R5's libraries (r5os: 
 ```sh
 scons platform=r5 target=template_debug arch=x86_64 \
 	r5_cross_tools=<haiku>/generated.x86_64/cross-tools-x86_64 \
-	r5_lib_path=<folder with libr5storage.so> \
-	r5_include_path=<r5os>/distro/storage \
+	r5_lib_path=<folder with libr5storage.so>:<folder with libr5game.so> \
+	r5_include_path=<r5os>/distro/storage:<r5os>/distro/game/lib \
 	disable_path_overrides=no module_raycast_enabled=no
 ```
 
@@ -29,7 +31,7 @@ The build needs R5's `vulkan_r5.h` in `thirdparty/vulkan/include/vulkan/` next t
 
 ## The window
 
-`DisplayServerR5` (`display_server_r5.h`) has one window; Godot draws its own sub-windows inside it, as on Android. The Haiku side is in `r5_window.cpp`, the only file here besides `r5_system.cpp` that includes Be headers:
+`DisplayServerR5` (`display_server_r5.h`) has one window; Godot draws its own sub-windows inside it, as on Android. The Haiku side is in `r5_window.cpp`. Only the `r5_*.cpp` files include Be headers, and their headers pass only plain types, so Godot's sources and the Be headers never meet in one file:
 
 - The `BApplication` runs on a thread of its own, as in SDL's Haiku backend. Each `BWindow` runs on its own thread too. Neither calls into Godot: the window's hooks (`FrameMoved`, `FrameResized`, `WindowActivated`, `Minimize`, `Zoom`, `WorkspaceActivated`, `WorkspacesChanged`, `QuitRequested`) queue an event, and `process_events()` takes the events on Godot's main thread.
 - The close button and Quit from the Deskbar are a close request; the game decides.
@@ -38,6 +40,17 @@ The build needs R5's `vulkan_r5.h` in `thirdparty/vulkan/include/vulkan/` next t
 - While the window is minimised or on another workspace, `window_can_draw()` is false and Godot does not draw.
 
 `RenderingContextDriverVulkanR5` makes the surface with `vkCreateViewSurfaceRFIVE()` on the window's `BView`, looked up with `vkGetInstanceProcAddr()` as R5's VulkanTeapot does. Vulkan itself is R5's loader, `libvulkan.so.1`, which Godot's volk opens.
+
+## Input
+
+The view gets the input on its BWindow thread and queues it like the window's events (`r5_window.cpp`, `GodotView`); `r5_input.cpp` has the keymap, the clipboard and the pointer.
+
+- Keys: the physical key comes from Haiku's raw key code, the place of the key whatever the keymap (`key_mapping_r5.cpp`, the codes of Haiku's HID keyboard table). The keycode is what the key types without modifiers in the person's keymap (`get_key_map()`, reloaded on `B_KEY_MAP_LOADED`), the label and the character are what it typed, and `be:key_repeat` makes a repeat an echo. Modifiers are the keys that are down: Ctrl is Ctrl, Alt (Haiku's Command) is Alt, the Windows key (Haiku's Option) is Meta, whatever the Keymap setting makes the shortcut key. Alt+Q and Alt+W ask the game to close, as in every Haiku program; BWindow's Alt+X, C, V and A edit shortcuts are taken off so the game gets those keys.
+- Mouse: buttons (left, right, middle, back, forward), double clicks from Haiku's click count, the wheel (`B_MOUSE_WHEEL_CHANGED`, both directions, with its delta as the factor), a pen's pressure, entering and leaving the window. Captured: the cursor is hidden, the pointer is put back at the view's centre after every move (`set_mouse_position()`) and the event carries the move. Confined: a pointer that leaves is put back on the edge. Both only while the window is active, with `SetEventMask(B_POINTER_EVENTS)`, as SDL's relative mode on Haiku. R5's input_server refuses the move while the administrator prompt is open.
+- Cursor shapes are Haiku's system cursors (`BCursor`, mapped as in SDL's Haiku backend); a custom cursor is a `BCursor` from a `B_RGBA32` bitmap. Both are the view's cursor (`SetViewCursor()`).
+- Clipboard: `be_clipboard`, `text/plain` in UTF-8, as Haiku's own programs.
+- Input methods: while Godot asks for one (a focused `LineEdit`), the view is `B_INPUT_METHOD_AWARE` and takes `B_INPUT_METHOD_EVENT` the way `BTextView` does: text not yet confirmed is `ime_get_text()`, confirmed text is typed, and a location request is answered with the place Godot gives. Otherwise input_server types for the view, dead keys included.
+- Game controllers: `JoypadR5` (`joypad_r5.cpp`, the Be side in `r5_joypad.cpp`) uses R5's Game Kit, `BGameController` in libr5game, read once a frame on the main thread as `JoypadSDL` is on the other desktops. A controller with a mapping reports the standard layout, which has Godot's order; one without reports its raw axes, buttons and first hat, with SDL's GUID so Godot's own database can map it. Rumble, motion sensors and plugging in and out come from the same class.
 
 ## Folders
 

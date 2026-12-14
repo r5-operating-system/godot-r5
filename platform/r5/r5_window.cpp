@@ -3,9 +3,17 @@
 
 #include "r5_window.h"
 
+#include "r5_input.h"
+
 #include <app/Application.h>
+#include <app/AppDefs.h>
+#include <app/Cursor.h>
+#include <app/Messenger.h>
 #include <kernel/OS.h>
 #include <kernel/image.h>
+#include <interface/Bitmap.h>
+#include <interface/Font.h>
+#include <interface/Input.h>
 #include <interface/InterfaceDefs.h>
 #include <add-ons/graphics/Accelerant.h>
 #include <interface/Screen.h>
@@ -20,6 +28,7 @@
 #include <deque>
 
 #include <fcntl.h>
+#include <math.h>
 #include <string.h>
 
 namespace r5_platform {
@@ -48,20 +57,66 @@ public:
 	}
 
 	virtual bool QuitRequested() override;
+
+	virtual void MessageReceived(BMessage *p_message) override {
+		if (p_message->what == B_KEY_MAP_LOADED) {
+			// The Keymap setting changed (input_server broadcasts it).
+			keymap_load();
+			return;
+		}
+		BApplication::MessageReceived(p_message);
+	}
 };
 
+// The view Godot draws in, and where its input comes from: the focus view
+// gets the keys and the input method (BWindow sends B_KEY_DOWN, B_KEY_UP,
+// B_UNMAPPED_KEY_*, B_MODIFIERS_CHANGED and B_INPUT_METHOD_EVENT to it), and
+// the pointer's messages come to the view under it. Its hooks run on the
+// BWindow thread with the window locked, as all of Window's input state.
 class GodotView : public BView {
 public:
-	GodotView(BRect p_frame) :
-			BView(p_frame, "godot", B_FOLLOW_ALL, B_WILL_DRAW) {}
+	GodotView(BRect p_frame, r5_platform::Window *p_owner) :
+			BView(p_frame, "godot", B_FOLLOW_ALL, B_WILL_DRAW),
+			owner(p_owner) {}
+
+	virtual void MessageReceived(BMessage *p_message) override;
+	virtual void MouseDown(BPoint p_where) override;
+	virtual void MouseUp(BPoint p_where) override;
+	virtual void MouseMoved(BPoint p_where, uint32 p_transit, const BMessage *p_drag) override;
+
+private:
+	r5_platform::Window *owner;
+
+	void _key(BMessage *p_message, bool p_down);
+	void _input_method(BMessage *p_message);
+	uint32 _modifiers(const BMessage *p_message);
 };
 
 class Window : public BWindow {
 public:
 	Window(BRect p_frame, const char *p_title) :
 			BWindow(p_frame, p_title, B_TITLED_WINDOW, B_ASYNCHRONOUS_CONTROLS) {
-		view = new GodotView(Bounds());
+		view = new GodotView(Bounds(), this);
 		AddChild(view);
+		view->MakeFocus(true);
+
+		// BWindow's edit shortcuts (Window.cpp, _InitData()) would turn
+		// Alt+X, Alt+C, Alt+V and Alt+A into B_CUT, B_COPY, B_PASTE and
+		// B_SELECT_ALL for the focus view, and the game would never see
+		// those keys. Alt+Q and Alt+W stay, as in every Haiku program: they
+		// ask the game to close (owner's choice, 14 Dec 2026).
+		RemoveShortcut('X', B_COMMAND_KEY);
+		RemoveShortcut('C', B_COMMAND_KEY);
+		RemoveShortcut('V', B_COMMAND_KEY);
+		RemoveShortcut('A', B_COMMAND_KEY);
+	}
+
+	virtual ~Window() {
+		for (int i = 0; i < kCursorShapeCount; i++) {
+			delete system_cursors[i];
+			delete custom_cursors[i];
+		}
+		delete no_cursor;
 	}
 
 	GodotView *view = nullptr;
@@ -71,6 +126,37 @@ public:
 	bool zoomed = false;
 	float zoom_width = -1;
 	float zoom_height = -1;
+
+	// Input. Guarded by the window's lock (the hooks run with it held;
+	// Godot's calls take it).
+	MouseMode mouse_mode = MOUSE_VISIBLE;
+	int cursor_shape = 0;
+	BCursor *system_cursors[kCursorShapeCount] = {};
+	BCursor *custom_cursors[kCursorShapeCount] = {};
+	BCursor *no_cursor = nullptr;
+	uint32 buttons = 0; // the buttons down, as last reported
+	uint32 last_modifiers = 0; // Haiku's, from the last key or mouse message
+	bool ime_active = false;
+	BPoint ime_position;
+	BMessenger ime_reply; // the input method's, while it runs
+
+	// The view's centre, where a captured pointer is kept.
+	BPoint view_centre() const {
+		BRect bounds = view->Bounds();
+		return BPoint(floorf((bounds.left + bounds.right) / 2), floorf((bounds.top + bounds.bottom) / 2));
+	}
+
+	void warp_to(BPoint p_view_point) {
+		BPoint screen = view->ConvertToScreen(p_view_point);
+		mouse_warp_screen((int32_t)roundf(screen.x), (int32_t)roundf(screen.y));
+	}
+
+	bool grabs_pointer() const {
+		return mouse_mode == MOUSE_CAPTURED || mouse_mode == MOUSE_CONFINED || mouse_mode == MOUSE_CONFINED_HIDDEN;
+	}
+
+	void update_cursor();
+	void apply_mouse_mode();
 
 	void push(const WindowEvent &p_event) {
 		BAutolock lock(queue_lock);
@@ -132,6 +218,12 @@ public:
 
 	virtual void WindowActivated(bool p_active) override {
 		BWindow::WindowActivated(p_active);
+		// A captured or confined pointer is let go while another window
+		// is active, and taken again when this one is.
+		apply_mouse_mode();
+		if (!p_active) {
+			buttons = 0;
+		}
 		WindowEvent event;
 		event.type = p_active ? WINDOW_EVENT_FOCUS_IN : WINDOW_EVENT_FOCUS_OUT;
 		push(event);
@@ -178,6 +270,337 @@ private:
 	BLocker queue_lock;
 	std::deque<WindowEvent> queue;
 };
+
+// Godot's cursor shapes as Haiku's system cursors, the way SDL's Haiku
+// backend maps its own (src/video/haiku/SDL_bvideo.cc,
+// HAIKU_CreateSystemCursor()). Haiku has one busy cursor for WAIT and BUSY,
+// and one resize cursor per direction for the size and split shapes.
+static const BCursorID kCursorIDs[kCursorShapeCount] = {
+	B_CURSOR_ID_SYSTEM_DEFAULT, // ARROW
+	B_CURSOR_ID_I_BEAM, // IBEAM
+	B_CURSOR_ID_FOLLOW_LINK, // POINTING_HAND
+	B_CURSOR_ID_CROSS_HAIR, // CROSS
+	B_CURSOR_ID_PROGRESS, // WAIT
+	B_CURSOR_ID_PROGRESS, // BUSY
+	B_CURSOR_ID_GRABBING, // DRAG: something is being dragged
+	B_CURSOR_ID_COPY, // CAN_DROP: it may be dropped here
+	B_CURSOR_ID_NOT_ALLOWED, // FORBIDDEN
+	B_CURSOR_ID_RESIZE_NORTH_SOUTH, // VSIZE
+	B_CURSOR_ID_RESIZE_EAST_WEST, // HSIZE
+	B_CURSOR_ID_RESIZE_NORTH_EAST_SOUTH_WEST, // BDIAGSIZE ("/")
+	B_CURSOR_ID_RESIZE_NORTH_WEST_SOUTH_EAST, // FDIAGSIZE ("\")
+	B_CURSOR_ID_MOVE, // MOVE
+	B_CURSOR_ID_RESIZE_NORTH_SOUTH, // VSPLIT
+	B_CURSOR_ID_RESIZE_EAST_WEST, // HSPLIT
+	B_CURSOR_ID_HELP, // HELP
+};
+
+void Window::update_cursor() {
+	const bool hidden = mouse_mode == MOUSE_HIDDEN || mouse_mode == MOUSE_CAPTURED || mouse_mode == MOUSE_CONFINED_HIDDEN;
+	BCursor *cursor;
+	if (hidden) {
+		if (no_cursor == nullptr) {
+			no_cursor = new BCursor(B_CURSOR_ID_NO_CURSOR);
+		}
+		cursor = no_cursor;
+	} else if (custom_cursors[cursor_shape] != nullptr) {
+		cursor = custom_cursors[cursor_shape];
+	} else {
+		if (system_cursors[cursor_shape] == nullptr) {
+			system_cursors[cursor_shape] = new BCursor(kCursorIDs[cursor_shape]);
+		}
+		cursor = system_cursors[cursor_shape];
+	}
+	view->SetViewCursor(cursor);
+}
+
+void Window::apply_mouse_mode() {
+	update_cursor();
+	// While the window is active, a captured or confined pointer's moves
+	// come to the view also outside it (SetEventMask(B_POINTER_EVENTS)),
+	// so the view can bring it back. SDL's Haiku backend asks for the same
+	// in its relative mode (HAIKU_SetRelativeMouseMode()).
+	if (grabs_pointer() && IsActive()) {
+		view->SetEventMask(B_POINTER_EVENTS, B_NO_POINTER_HISTORY);
+		if (mouse_mode == MOUSE_CAPTURED) {
+			warp_to(view_centre());
+		}
+	} else {
+		view->SetEventMask(0, 0);
+	}
+}
+
+uint32 GodotView::_modifiers(const BMessage *p_message) {
+	int32 modifiers;
+	if (p_message != nullptr && p_message->FindInt32("modifiers", &modifiers) == B_OK) {
+		owner->last_modifiers = modifiers;
+	}
+	return keymap_physical_modifiers(owner->last_modifiers);
+}
+
+void GodotView::_key(BMessage *p_message, bool p_down) {
+	int32 key;
+	if (p_message->FindInt32("key", &key) != B_OK) {
+		return;
+	}
+	WindowEvent event;
+	event.type = WINDOW_EVENT_KEY;
+	event.key = key;
+	event.flag = p_down;
+	event.modifiers = _modifiers(p_message);
+	// input_server counts the repeats of a held key (KeyboardInputDevice:
+	// "be:key_repeat", 1 for the first press).
+	int32 repeat;
+	event.echo = p_down && p_message->FindInt32("be:key_repeat", &repeat) == B_OK && repeat > 1;
+	const char *bytes;
+	if (p_message->FindString("bytes", &bytes) == B_OK) {
+		event.text = bytes;
+	}
+	owner->push(event);
+}
+
+// The number of characters in the first p_bytes bytes of UTF-8 text.
+static int32_t _utf8_chars(const char *p_text, int32_t p_bytes) {
+	int32_t count = 0;
+	for (int32_t i = 0; i < p_bytes && p_text[i] != '\0'; i++) {
+		if ((p_text[i] & 0xc0) != 0x80) {
+			count++;
+		}
+	}
+	return count;
+}
+
+// B_INPUT_METHOD_EVENT, as BTextView takes it (TextView.cpp,
+// _HandleInputMethodChanged() and _HandleInputMethodLocationRequest()).
+void GodotView::_input_method(BMessage *p_message) {
+	int32 opcode;
+	if (p_message->FindInt32("be:opcode", &opcode) != B_OK) {
+		return;
+	}
+	switch (opcode) {
+		case B_INPUT_METHOD_STARTED: {
+			BMessenger reply;
+			if (p_message->FindMessenger("be:reply_to", &reply) == B_OK) {
+				owner->ime_reply = reply;
+			}
+		} break;
+		case B_INPUT_METHOD_STOPPED: {
+			owner->ime_reply = BMessenger();
+			WindowEvent event;
+			event.type = WINDOW_EVENT_IME_UPDATE;
+			owner->push(event);
+		} break;
+		case B_INPUT_METHOD_CHANGED: {
+			const char *text = nullptr;
+			if (p_message->FindString("be:string", &text) != B_OK || text == nullptr) {
+				text = "";
+			}
+			bool confirmed = false;
+			p_message->FindBool("be:confirmed", &confirmed);
+			WindowEvent event;
+			if (confirmed) {
+				// The text goes in as typed keys (Godot's Wayland platform
+				// does the same with a committed string), and nothing is
+				// left that is not confirmed.
+				event.type = WINDOW_EVENT_IME_COMMIT;
+				event.text = text;
+				owner->push(event);
+				WindowEvent clear;
+				clear.type = WINDOW_EVENT_IME_UPDATE;
+				owner->push(clear);
+				break;
+			}
+			// "be:selection": the selected part, in bytes; Godot wants
+			// characters, as a start and a length.
+			const int32 length = strlen(text);
+			int32 start = length;
+			int32 end = length;
+			p_message->FindInt32("be:selection", 0, &start);
+			p_message->FindInt32("be:selection", 1, &end);
+			start = start < 0 ? 0 : (start > length ? length : start);
+			end = end < start ? start : (end > length ? length : end);
+			event.type = WINDOW_EVENT_IME_UPDATE;
+			event.text = text;
+			event.selection_start = _utf8_chars(text, start);
+			event.selection_length = _utf8_chars(text + start, end - start);
+			owner->push(event);
+		} break;
+		case B_INPUT_METHOD_LOCATION_REQUEST: {
+			if (!owner->ime_reply.IsValid()) {
+				break;
+			}
+			// One place per character of the text not yet confirmed. Godot
+			// gives only where its text cursor is, so every character is
+			// placed there, one line of the system font high.
+			BMessage reply(B_INPUT_METHOD_EVENT);
+			reply.AddInt32("be:opcode", B_INPUT_METHOD_LOCATION_REQUEST);
+			font_height height;
+			be_plain_font->GetHeight(&height);
+			const float line = ceilf(height.ascent + height.descent + height.leading);
+			const BPoint where = ConvertToScreen(owner->ime_position);
+			const char *text = nullptr;
+			int32 count = 1;
+			if (p_message->FindString("be:string", &text) == B_OK && text != nullptr) {
+				count = _utf8_chars(text, strlen(text));
+			}
+			for (int32 i = 0; i < (count > 0 ? count : 1); i++) {
+				reply.AddPoint("be:location_reply", where);
+				reply.AddFloat("be:height_reply", line);
+			}
+			owner->ime_reply.SendMessage(&reply);
+		} break;
+	}
+}
+
+void GodotView::MessageReceived(BMessage *p_message) {
+	switch (p_message->what) {
+		// Not BView::KeyDown(): it would move the keyboard focus on Tab.
+		case B_KEY_DOWN:
+		case B_UNMAPPED_KEY_DOWN:
+			_key(p_message, true);
+			break;
+		case B_KEY_UP:
+		case B_UNMAPPED_KEY_UP:
+			_key(p_message, false);
+			break;
+		case B_MODIFIERS_CHANGED:
+			// The modifier key itself comes as a key message as well.
+			_modifiers(p_message);
+			break;
+		case B_MOUSE_WHEEL_CHANGED: {
+			WindowEvent event;
+			event.type = WINDOW_EVENT_MOUSE_WHEEL;
+			p_message->FindFloat("be:wheel_delta_x", &event.dx);
+			p_message->FindFloat("be:wheel_delta_y", &event.dy);
+			BPoint where;
+			uint32 buttons;
+			GetMouse(&where, &buttons, false);
+			if (owner->mouse_mode == MOUSE_CAPTURED) {
+				where = owner->view_centre();
+			}
+			event.fx = where.x;
+			event.fy = where.y;
+			event.buttons = owner->buttons;
+			event.modifiers = _modifiers(p_message);
+			owner->push(event);
+		} break;
+		case B_INPUT_METHOD_EVENT:
+			_input_method(p_message);
+			break;
+		default:
+			BView::MessageReceived(p_message);
+			break;
+	}
+}
+
+void GodotView::MouseDown(BPoint p_where) {
+	BMessage *message = owner->CurrentMessage();
+	int32 buttons = 0;
+	int32 clicks = 1;
+	if (message != nullptr) {
+		message->FindInt32("buttons", &buttons);
+		message->FindInt32("clicks", &clicks);
+	}
+	// The release comes here too when it happens outside the view.
+	SetMouseEventMask(B_POINTER_EVENTS, B_NO_POINTER_HISTORY);
+
+	WindowEvent event;
+	event.type = WINDOW_EVENT_MOUSE_BUTTON;
+	if (owner->mouse_mode == MOUSE_CAPTURED) {
+		p_where = owner->view_centre();
+	}
+	event.fx = p_where.x;
+	event.fy = p_where.y;
+	event.changed = buttons & ~owner->buttons;
+	event.buttons = buttons;
+	event.clicks = clicks;
+	event.modifiers = _modifiers(message);
+	owner->buttons = buttons;
+	owner->push(event);
+}
+
+void GodotView::MouseUp(BPoint p_where) {
+	BMessage *message = owner->CurrentMessage();
+	int32 buttons = 0;
+	if (message != nullptr) {
+		message->FindInt32("buttons", &buttons);
+	}
+	WindowEvent event;
+	event.type = WINDOW_EVENT_MOUSE_BUTTON;
+	if (owner->mouse_mode == MOUSE_CAPTURED) {
+		p_where = owner->view_centre();
+	}
+	event.fx = p_where.x;
+	event.fy = p_where.y;
+	event.changed = owner->buttons & ~buttons;
+	event.buttons = buttons;
+	event.modifiers = _modifiers(message);
+	owner->buttons = buttons;
+	owner->push(event);
+}
+
+void GodotView::MouseMoved(BPoint p_where, uint32 p_transit, const BMessage *p_drag) {
+	BMessage *message = owner->CurrentMessage();
+	const bool active = owner->IsActive();
+	const MouseMode mode = owner->mouse_mode;
+
+	if (mode != MOUSE_CAPTURED) {
+		if (p_transit == B_ENTERED_VIEW) {
+			WindowEvent event;
+			event.type = WINDOW_EVENT_MOUSE_ENTER;
+			owner->push(event);
+		} else if (p_transit == B_EXITED_VIEW && !(owner->grabs_pointer() && active)) {
+			WindowEvent event;
+			event.type = WINDOW_EVENT_MOUSE_EXIT;
+			owner->push(event);
+		}
+	}
+
+	WindowEvent event;
+	event.type = WINDOW_EVENT_MOUSE_MOTION;
+	if (mode == MOUSE_CAPTURED && active) {
+		// The pointer is brought back to the centre after every move; the
+		// move that brings it there is not the player's.
+		const BPoint centre = owner->view_centre();
+		const float dx = p_where.x - centre.x;
+		const float dy = p_where.y - centre.y;
+		if (fabsf(dx) < 0.5f && fabsf(dy) < 0.5f) {
+			return;
+		}
+		owner->warp_to(centre);
+		event.fx = centre.x;
+		event.fy = centre.y;
+		event.dx = dx;
+		event.dy = dy;
+	} else {
+		if ((mode == MOUSE_CONFINED || mode == MOUSE_CONFINED_HIDDEN) && active) {
+			// Haiku has no confinement of its own: the pointer that leaves
+			// is put back on the view's edge.
+			const BRect bounds = Bounds();
+			BPoint inside(
+					p_where.x < bounds.left ? bounds.left : (p_where.x > bounds.right ? bounds.right : p_where.x),
+					p_where.y < bounds.top ? bounds.top : (p_where.y > bounds.bottom ? bounds.bottom : p_where.y));
+			if (inside != p_where) {
+				owner->warp_to(inside);
+				p_where = inside;
+			}
+		}
+		event.fx = p_where.x;
+		event.fy = p_where.y;
+	}
+	int32 buttons;
+	if (message != nullptr && message->FindInt32("buttons", &buttons) == B_OK) {
+		owner->buttons = buttons;
+	}
+	event.buttons = owner->buttons;
+	event.modifiers = _modifiers(message);
+	// A pen (Haiku's tablet devices add its pressure); a mouse has none.
+	float pressure;
+	if (message != nullptr && message->FindFloat("be:tablet_pressure", &pressure) == B_OK && pressure > 0) {
+		event.pressure = pressure;
+	}
+	owner->push(event);
+}
 
 static BLocker sWindowsLock("godot windows");
 static BList sWindows;
@@ -257,6 +680,7 @@ bool app_start() {
 		sAppThread = -1;
 		return false;
 	}
+	keymap_load();
 	return true;
 }
 
@@ -272,6 +696,7 @@ void app_stop() {
 	wait_for_thread(sAppThread, &result);
 	sAppThread = -1;
 	sAppQuitting = false;
+	keymap_free();
 }
 
 Window *window_create(const char *p_title, int32_t p_x, int32_t p_y, int32_t p_width, int32_t p_height) {
@@ -465,6 +890,97 @@ int window_screen(Window *p_window) {
 		}
 	}
 	return 0;
+}
+
+void window_set_mouse_mode(Window *p_window, MouseMode p_mode) {
+	BAutolock lock(p_window);
+	if (p_window->mouse_mode == p_mode) {
+		return;
+	}
+	p_window->mouse_mode = p_mode;
+	p_window->apply_mouse_mode();
+}
+
+void window_warp_mouse(Window *p_window, int32_t p_x, int32_t p_y) {
+	BAutolock lock(p_window);
+	p_window->warp_to(BPoint(p_x, p_y));
+}
+
+void window_set_cursor_shape(Window *p_window, int p_shape) {
+	if (p_shape < 0 || p_shape >= kCursorShapeCount) {
+		return;
+	}
+	BAutolock lock(p_window);
+	p_window->cursor_shape = p_shape;
+	p_window->update_cursor();
+}
+
+void window_set_custom_cursor(Window *p_window, int p_shape, const uint8_t *p_rgba, int32_t p_width, int32_t p_height, int32_t p_hot_x, int32_t p_hot_y) {
+	if (p_shape < 0 || p_shape >= kCursorShapeCount) {
+		return;
+	}
+	BCursor *cursor = nullptr;
+	if (p_rgba != nullptr && p_width > 0 && p_height > 0) {
+		// B_RGBA32 is blue, green, red, alpha in memory. BCursor sends the
+		// pixels to app_server, so the bitmap can go right after.
+		BBitmap bitmap(BRect(0, 0, p_width - 1, p_height - 1), B_RGBA32);
+		if (bitmap.InitCheck() != B_OK) {
+			return;
+		}
+		uint8 *bits = static_cast<uint8 *>(bitmap.Bits());
+		const int32 row_bytes = bitmap.BytesPerRow();
+		for (int32 y = 0; y < p_height; y++) {
+			const uint8_t *from = p_rgba + size_t(y) * p_width * 4;
+			uint8 *to = bits + size_t(y) * row_bytes;
+			for (int32 x = 0; x < p_width; x++) {
+				to[x * 4 + 0] = from[x * 4 + 2];
+				to[x * 4 + 1] = from[x * 4 + 1];
+				to[x * 4 + 2] = from[x * 4 + 0];
+				to[x * 4 + 3] = from[x * 4 + 3];
+			}
+		}
+		cursor = new BCursor(&bitmap, BPoint(p_hot_x, p_hot_y));
+		if (cursor->InitCheck() != B_OK) {
+			delete cursor;
+			return;
+		}
+	}
+	BAutolock lock(p_window);
+	delete p_window->custom_cursors[p_shape];
+	p_window->custom_cursors[p_shape] = cursor;
+	if (p_window->cursor_shape == p_shape) {
+		p_window->update_cursor();
+	}
+}
+
+void window_set_ime_active(Window *p_window, bool p_active) {
+	BAutolock lock(p_window);
+	if (p_window->ime_active == p_active) {
+		return;
+	}
+	p_window->ime_active = p_active;
+	BView *view = p_window->view;
+	if (!p_active && p_window->ime_reply.IsValid()) {
+		// Ends the input method's text, as BTextView does when it stops
+		// taking it (TextView.cpp, _CancelInputMethod()).
+		BMessage message(B_INPUT_METHOD_EVENT);
+		message.AddInt32("be:opcode", B_INPUT_METHOD_STOPPED);
+		p_window->ime_reply.SendMessage(&message);
+		p_window->ime_reply = BMessenger();
+	}
+	const uint32 flags = view->Flags();
+	view->SetFlags(p_active ? (flags | B_INPUT_METHOD_AWARE) : (flags & ~B_INPUT_METHOD_AWARE));
+	// input_server learns whether the focus view takes input methods when
+	// the focus moves (BWindow::_SetFocus()): move it away and back.
+	if (view->IsFocus()) {
+		view->MakeFocus(false);
+		view->MakeFocus(true);
+	}
+}
+
+void window_set_ime_position(Window *p_window, int32_t p_x, int32_t p_y) {
+	BAutolock lock(p_window);
+	p_window->ime_position = BPoint(p_x, p_y);
 }
 
 int screen_count() {

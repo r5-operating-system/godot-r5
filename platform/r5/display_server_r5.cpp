@@ -3,11 +3,15 @@
 
 #include "display_server_r5.h"
 
+#include "key_mapping_r5.h"
+#include "r5_input.h"
 #include "r5_window.h"
 
 #include "core/config/project_settings.h"
 #include "core/input/input.h"
 #include "core/input/input_event.h"
+#include "core/io/image.h"
+#include "core/os/main_loop.h"
 #include "core/os/os.h"
 #include "servers/display/accessibility_server.h"
 #include "servers/display/native_menu.h"
@@ -36,8 +40,15 @@ bool DisplayServerR5::has_feature(DisplayServerEnums::Feature p_feature) const {
 		case DisplayServerEnums::FEATURE_ACCESSIBILITY_SCREEN_READER: {
 			return AccessibilityServer::get_singleton()->is_supported();
 		} break;
+		case DisplayServerEnums::FEATURE_MOUSE:
+		case DisplayServerEnums::FEATURE_MOUSE_WARP:
+		case DisplayServerEnums::FEATURE_CLIPBOARD:
+		case DisplayServerEnums::FEATURE_CURSOR_SHAPE:
+		case DisplayServerEnums::FEATURE_CUSTOM_CURSOR_SHAPE:
+		case DisplayServerEnums::FEATURE_IME: {
+			return true;
+		} break;
 		default: {
-			// Mouse, keyboard, clipboard and cursors come with step G2 (input).
 			return false;
 		}
 	}
@@ -45,6 +56,392 @@ bool DisplayServerR5::has_feature(DisplayServerEnums::Feature p_feature) const {
 
 String DisplayServerR5::get_name() const {
 	return "R5";
+}
+
+// Mouse modes, the way DisplayServerX11 does them: the base mode and the
+// editor's override make the mode in effect; the window does the rest.
+void DisplayServerR5::_mouse_update_mode() {
+	const DisplayServerEnums::MouseMode wanted = mouse_mode_override_enabled ? mouse_mode_override : mouse_mode_base;
+	if (wanted == mouse_mode) {
+		return;
+	}
+	mouse_mode = wanted;
+	r5_platform::window_set_mouse_mode(main_window.window, r5_platform::MouseMode(wanted));
+	if (mouse_mode == DisplayServerEnums::MOUSE_MODE_CAPTURED) {
+		// The window keeps the pointer at the view's centre.
+		const Point2 centre = Point2(Math::floor((main_window.rect.size.width - 1) / 2.0), Math::floor((main_window.rect.size.height - 1) / 2.0));
+		last_mouse_pos = centre;
+		last_mouse_pos_valid = true;
+		Input::get_singleton()->set_mouse_position(centre);
+	}
+}
+
+void DisplayServerR5::mouse_set_mode(DisplayServerEnums::MouseMode p_mode) {
+	ERR_FAIL_INDEX(p_mode, DisplayServerEnums::MOUSE_MODE_MAX);
+	if (p_mode == mouse_mode_base) {
+		return;
+	}
+	mouse_mode_base = p_mode;
+	_mouse_update_mode();
+}
+
+DisplayServerEnums::MouseMode DisplayServerR5::mouse_get_mode() const {
+	return mouse_mode;
+}
+
+void DisplayServerR5::mouse_set_mode_override(DisplayServerEnums::MouseMode p_mode) {
+	ERR_FAIL_INDEX(p_mode, DisplayServerEnums::MOUSE_MODE_MAX);
+	if (p_mode == mouse_mode_override) {
+		return;
+	}
+	mouse_mode_override = p_mode;
+	_mouse_update_mode();
+}
+
+DisplayServerEnums::MouseMode DisplayServerR5::mouse_get_mode_override() const {
+	return mouse_mode_override;
+}
+
+void DisplayServerR5::mouse_set_mode_override_enabled(bool p_override_enabled) {
+	if (p_override_enabled == mouse_mode_override_enabled) {
+		return;
+	}
+	mouse_mode_override_enabled = p_override_enabled;
+	_mouse_update_mode();
+}
+
+bool DisplayServerR5::mouse_is_mode_override_enabled() const {
+	return mouse_mode_override_enabled;
+}
+
+void DisplayServerR5::warp_mouse(const Point2i &p_position) {
+	if (mouse_mode == DisplayServerEnums::MOUSE_MODE_CAPTURED) {
+		// The pointer stays at the centre; only Godot's idea of it moves
+		// (DisplayServerX11::warp_mouse()).
+		last_mouse_pos = p_position;
+		return;
+	}
+	r5_platform::window_warp_mouse(main_window.window, p_position.x, p_position.y);
+}
+
+Point2i DisplayServerR5::mouse_get_position() const {
+	float x, y;
+	uint32_t buttons;
+	if (!r5_platform::mouse_screen_position(x, y, buttons)) {
+		return Point2i();
+	}
+	return Point2i(int(Math::floor(x)), int(Math::floor(y)));
+}
+
+BitField<MouseButtonMask> DisplayServerR5::mouse_get_button_state() const {
+	return last_button_state;
+}
+
+void DisplayServerR5::cursor_set_shape(DisplayServerEnums::CursorShape p_shape) {
+	ERR_FAIL_INDEX(p_shape, DisplayServerEnums::CURSOR_MAX);
+	cursor_shape = p_shape;
+	r5_platform::window_set_cursor_shape(main_window.window, int(p_shape));
+}
+
+DisplayServerEnums::CursorShape DisplayServerR5::cursor_get_shape() const {
+	return cursor_shape;
+}
+
+void DisplayServerR5::cursor_set_custom_image(const Ref<Resource> &p_cursor, DisplayServerEnums::CursorShape p_shape, const Vector2 &p_hotspot) {
+	ERR_FAIL_INDEX(p_shape, DisplayServerEnums::CURSOR_MAX);
+	CustomCursor &custom = custom_cursors[p_shape];
+	if (p_cursor.is_null()) {
+		custom = CustomCursor();
+		r5_platform::window_set_custom_cursor(main_window.window, int(p_shape), nullptr, 0, 0, 0, 0);
+		return;
+	}
+	if (custom.resource == p_cursor && custom.hotspot == p_hotspot) {
+		return;
+	}
+	Ref<Image> image = _get_cursor_image_from_resource(p_cursor, p_hotspot);
+	ERR_FAIL_COND(image.is_null());
+
+	const int width = image->get_width();
+	const int height = image->get_height();
+	Vector<uint8_t> rgba;
+	rgba.resize(width * height * 4);
+	uint8_t *pixels = rgba.ptrw();
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			const Color color = image->get_pixel(x, y);
+			uint8_t *pixel = pixels + (size_t(y) * width + x) * 4;
+			pixel[0] = color.get_r8();
+			pixel[1] = color.get_g8();
+			pixel[2] = color.get_b8();
+			pixel[3] = color.get_a8();
+		}
+	}
+	r5_platform::window_set_custom_cursor(main_window.window, int(p_shape), rgba.ptr(), width, height, int(p_hotspot.x), int(p_hotspot.y));
+	custom.resource = p_cursor;
+	custom.hotspot = p_hotspot;
+}
+
+Point2i DisplayServerR5::ime_get_selection() const {
+	return ime_selection;
+}
+
+String DisplayServerR5::ime_get_text() const {
+	return ime_text;
+}
+
+// What a physical key types without modifiers in the keymap the person
+// chose (Settings, Keymap).
+static char32_t _normal_char(Key p_keycode) {
+	const uint32_t code = KeyMappingR5::get_code(p_keycode & KeyModifierMask::CODE_MASK);
+	if (code == 0) {
+		return 0;
+	}
+	const String text = String::utf8(r5_platform::keymap_normal_char(code).c_str());
+	return text.is_empty() ? 0 : text[0];
+}
+
+Key DisplayServerR5::keyboard_get_keycode_from_physical(Key p_keycode) const {
+	const Key modifiers = p_keycode & KeyModifierMask::MODIFIER_MASK;
+	const Key physical = p_keycode & KeyModifierMask::CODE_MASK;
+	const char32_t c = _normal_char(physical);
+	if (c == 0 || (physical & Key::SPECIAL) != Key::NONE) {
+		return p_keycode;
+	}
+	return (Key)(fix_keycode(c, physical) | modifiers);
+}
+
+Key DisplayServerR5::keyboard_get_label_from_physical(Key p_keycode) const {
+	const Key modifiers = p_keycode & KeyModifierMask::MODIFIER_MASK;
+	const Key physical = p_keycode & KeyModifierMask::CODE_MASK;
+	const char32_t c = _normal_char(physical);
+	if (c == 0 || (physical & Key::SPECIAL) != Key::NONE) {
+		return p_keycode;
+	}
+	return (Key)(fix_key_label(c, physical) | modifiers);
+}
+
+void DisplayServerR5::clipboard_set(const String &p_text) {
+	const CharString utf8 = p_text.utf8();
+	r5_platform::clipboard_set_text(std::string(utf8.get_data(), utf8.length()));
+}
+
+String DisplayServerR5::clipboard_get() const {
+	const std::string text = r5_platform::clipboard_get_text();
+	return String::utf8(text.data(), text.size());
+}
+
+bool DisplayServerR5::clipboard_has() const {
+	return r5_platform::clipboard_has_text();
+}
+
+void DisplayServerR5::window_set_ime_active(const bool p_active, DisplayServerEnums::WindowID p_window) {
+	r5_platform::window_set_ime_active(main_window.window, p_active);
+	if (!p_active && (!ime_text.is_empty() || ime_selection != Vector2i())) {
+		ime_text = String();
+		ime_selection = Vector2i();
+		OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_OS_IME_UPDATE);
+	}
+}
+
+void DisplayServerR5::window_set_ime_position(const Point2i &p_pos, DisplayServerEnums::WindowID p_window) {
+	r5_platform::window_set_ime_position(main_window.window, p_pos.x, p_pos.y);
+}
+
+void DisplayServerR5::_set_modifiers(const Ref<InputEventWithModifiers> &p_event, uint32_t p_modifiers) const {
+	p_event->set_shift_pressed(p_modifiers & r5_platform::MODIFIER_SHIFT);
+	p_event->set_ctrl_pressed(p_modifiers & r5_platform::MODIFIER_CTRL);
+	p_event->set_alt_pressed(p_modifiers & r5_platform::MODIFIER_ALT);
+	p_event->set_meta_pressed(p_modifiers & r5_platform::MODIFIER_META);
+}
+
+// A key, as DisplayServerWayland makes one from xkb (wayland_thread.cpp,
+// _seat_state_get_key_event()): the physical key from where it sits, the
+// keycode from what it types without modifiers in the keymap (Haiku's
+// normal map), the label and the character from what it typed.
+void DisplayServerR5::_key_event(const r5_platform::WindowEvent &p_event) {
+	const Key physical = KeyMappingR5::get_physical_key(p_event.key);
+	const String text = String::utf8(p_event.text.data(), p_event.text.size());
+	const char32_t typed = text.is_empty() ? 0 : text[0];
+
+	Key keycode = physical;
+	if ((physical & Key::SPECIAL) == Key::NONE) {
+		const String normal = String::utf8(r5_platform::keymap_normal_char(p_event.key).c_str());
+		if (!normal.is_empty()) {
+			keycode = fix_keycode(normal[0], physical);
+		}
+	}
+	if (physical == Key::NONE && keycode == Key::NONE && typed == 0) {
+		return;
+	}
+
+	Ref<InputEventKey> k;
+	k.instantiate();
+	k->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+	_set_modifiers(k, p_event.modifiers);
+	k->set_pressed(p_event.flag);
+	k->set_echo(p_event.echo);
+	k->set_keycode(keycode);
+	k->set_physical_keycode(physical);
+	k->set_location(KeyMappingR5::get_location(p_event.key));
+	k->set_key_label(typed != 0 ? fix_key_label(typed, keycode) : keycode);
+	if (p_event.flag) {
+		k->set_unicode(fix_unicode(typed));
+	}
+	Input::get_singleton()->parse_input_event(k);
+
+	// A key that typed more than one character (an input method typing for
+	// a view that does not take input methods): one event for each of the
+	// others, as DisplayServerWayland does for a composed string.
+	for (int i = 1; p_event.flag && i < text.length(); i++) {
+		Ref<InputEventKey> more = k->duplicate();
+		more->set_unicode(fix_unicode(text[i]));
+		more->set_key_label(fix_key_label(text[i], keycode));
+		Input::get_singleton()->parse_input_event(more);
+	}
+}
+
+// Haiku's buttons: 1 primary (left), 2 secondary (right), 4 tertiary
+// (middle), then the side buttons (back, forward).
+static BitField<MouseButtonMask> _button_mask(uint32_t p_buttons) {
+	BitField<MouseButtonMask> mask = MouseButtonMask::NONE;
+	if (p_buttons & 0x01) {
+		mask.set_flag(MouseButtonMask::LEFT);
+	}
+	if (p_buttons & 0x02) {
+		mask.set_flag(MouseButtonMask::RIGHT);
+	}
+	if (p_buttons & 0x04) {
+		mask.set_flag(MouseButtonMask::MIDDLE);
+	}
+	if (p_buttons & 0x08) {
+		mask.set_flag(MouseButtonMask::MB_XBUTTON1);
+	}
+	if (p_buttons & 0x10) {
+		mask.set_flag(MouseButtonMask::MB_XBUTTON2);
+	}
+	return mask;
+}
+
+void DisplayServerR5::_mouse_button_event(const r5_platform::WindowEvent &p_event) {
+	static const struct {
+		uint32_t bit;
+		MouseButton button;
+	} kButtons[] = {
+		{ 0x01, MouseButton::LEFT },
+		{ 0x02, MouseButton::RIGHT },
+		{ 0x04, MouseButton::MIDDLE },
+		{ 0x08, MouseButton::MB_XBUTTON1 },
+		{ 0x10, MouseButton::MB_XBUTTON2 },
+	};
+	last_button_state = _button_mask(p_event.buttons);
+	const Point2 position(p_event.fx, p_event.fy);
+	for (const auto &entry : kButtons) {
+		if ((p_event.changed & entry.bit) == 0) {
+			continue;
+		}
+		Ref<InputEventMouseButton> mb;
+		mb.instantiate();
+		mb->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+		_set_modifiers(mb, p_event.modifiers);
+		mb->set_button_index(entry.button);
+		mb->set_pressed((p_event.buttons & entry.bit) != 0);
+		mb->set_button_mask(last_button_state);
+		mb->set_position(position);
+		mb->set_global_position(position);
+		// Haiku counts the clicks within the person's double-click time.
+		mb->set_double_click(mb->is_pressed() && p_event.clicks >= 2);
+		Input::get_singleton()->parse_input_event(mb);
+	}
+}
+
+void DisplayServerR5::_mouse_motion_event(const r5_platform::WindowEvent &p_event) {
+	last_button_state = _button_mask(p_event.buttons);
+	const Point2 position(p_event.fx, p_event.fy);
+	Point2 relative;
+	if (mouse_mode == DisplayServerEnums::MOUSE_MODE_CAPTURED) {
+		relative = Point2(p_event.dx, p_event.dy);
+	} else {
+		if (!last_mouse_pos_valid) {
+			last_mouse_pos = position;
+			last_mouse_pos_valid = true;
+		}
+		relative = position - last_mouse_pos;
+	}
+	last_mouse_pos = position;
+
+	Ref<InputEventMouseMotion> mm;
+	mm.instantiate();
+	mm->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+	_set_modifiers(mm, p_event.modifiers);
+	mm->set_button_mask(last_button_state);
+	// A pen's pressure; a mouse presses fully while its left button is down
+	// (DisplayServerX11 without a pen).
+	if (p_event.pressure >= 0) {
+		mm->set_pressure(p_event.pressure);
+	} else {
+		mm->set_pressure(last_button_state.has_flag(MouseButtonMask::LEFT) ? 1.0f : 0.0f);
+	}
+	mm->set_position(position);
+	mm->set_global_position(position);
+	mm->set_velocity(Input::get_singleton()->get_last_mouse_velocity());
+	mm->set_screen_velocity(mm->get_velocity());
+	mm->set_relative(relative);
+	mm->set_relative_screen_position(relative);
+	Input::get_singleton()->parse_input_event(mm);
+}
+
+// Haiku's wheel deltas (positive y: down, positive x: right) as Godot's
+// wheel buttons, pressed and released, with how far as the factor.
+void DisplayServerR5::_mouse_wheel_event(const r5_platform::WindowEvent &p_event) {
+	const Point2 position(p_event.fx, p_event.fy);
+	const struct {
+		float delta;
+		MouseButton negative;
+		MouseButton positive;
+	} kAxes[] = {
+		{ p_event.dy, MouseButton::WHEEL_UP, MouseButton::WHEEL_DOWN },
+		{ p_event.dx, MouseButton::WHEEL_LEFT, MouseButton::WHEEL_RIGHT },
+	};
+	for (const auto &axis : kAxes) {
+		if (axis.delta == 0) {
+			continue;
+		}
+		const MouseButton button = axis.delta > 0 ? axis.positive : axis.negative;
+		for (int pressed = 1; pressed >= 0; pressed--) {
+			Ref<InputEventMouseButton> mb;
+			mb.instantiate();
+			mb->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+			_set_modifiers(mb, p_event.modifiers);
+			mb->set_button_index(button);
+			mb->set_factor(Math::abs(axis.delta));
+			mb->set_pressed(pressed);
+			BitField<MouseButtonMask> mask = _button_mask(p_event.buttons);
+			if (pressed) {
+				mask.set_flag(mouse_button_to_mask(button));
+			}
+			mb->set_button_mask(mask);
+			mb->set_position(position);
+			mb->set_global_position(position);
+			Input::get_singleton()->parse_input_event(mb);
+		}
+	}
+}
+
+// Confirmed input method text, typed character by character
+// (DisplayServerWayland, IMECommitEventMessage).
+void DisplayServerR5::_ime_commit(const String &p_text) {
+	for (int i = 0; i < p_text.length(); i++) {
+		Ref<InputEventKey> k;
+		k.instantiate();
+		k->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+		k->set_pressed(true);
+		k->set_echo(false);
+		k->set_keycode(Key::NONE);
+		k->set_physical_keycode(Key::NONE);
+		k->set_key_label(Key::NONE);
+		k->set_unicode(p_text[i]);
+		Input::get_singleton()->parse_input_event(k);
+	}
 }
 
 void DisplayServerR5::_dispatch_input_events(const Ref<InputEvent> &p_event) {
@@ -409,7 +806,41 @@ void DisplayServerR5::process_events() {
 			} break;
 			case r5_platform::WINDOW_EVENT_FOCUS_OUT: {
 				main_window.focused = false;
+				// Keys and buttons held when another window took over
+				// would never be let go (DisplayServerX11, FocusOut).
+				Input::get_singleton()->release_pressed_events();
+				last_button_state = MouseButtonMask::NONE;
 				_send_window_event(DisplayServerEnums::WINDOW_EVENT_FOCUS_OUT);
+			} break;
+			case r5_platform::WINDOW_EVENT_KEY: {
+				_key_event(event);
+			} break;
+			case r5_platform::WINDOW_EVENT_MOUSE_MOTION: {
+				_mouse_motion_event(event);
+			} break;
+			case r5_platform::WINDOW_EVENT_MOUSE_BUTTON: {
+				_mouse_button_event(event);
+			} break;
+			case r5_platform::WINDOW_EVENT_MOUSE_WHEEL: {
+				_mouse_wheel_event(event);
+			} break;
+			case r5_platform::WINDOW_EVENT_MOUSE_ENTER: {
+				_send_window_event(DisplayServerEnums::WINDOW_EVENT_MOUSE_ENTER);
+			} break;
+			case r5_platform::WINDOW_EVENT_MOUSE_EXIT: {
+				_send_window_event(DisplayServerEnums::WINDOW_EVENT_MOUSE_EXIT);
+			} break;
+			case r5_platform::WINDOW_EVENT_IME_UPDATE: {
+				const String text = String::utf8(event.text.data(), event.text.size());
+				const Vector2i selection(event.selection_start, event.selection_length);
+				if (text != ime_text || selection != ime_selection) {
+					ime_text = text;
+					ime_selection = selection;
+					OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_OS_IME_UPDATE);
+				}
+			} break;
+			case r5_platform::WINDOW_EVENT_IME_COMMIT: {
+				_ime_commit(String::utf8(event.text.data(), event.text.size()));
 			} break;
 			case r5_platform::WINDOW_EVENT_CLOSE_REQUEST: {
 				_send_window_event(DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);

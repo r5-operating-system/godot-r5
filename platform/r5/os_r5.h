@@ -5,15 +5,18 @@
 
 #include "drivers/unix/os_unix.h"
 
+class JoypadR5;
 class MainLoop;
 
 // The OS layer of R5 Operating System. Files, folders, threads, sockets,
 // processes and libraries come from OS_Unix; this class adds what is R5's
 // own: its name, the person's folders, the executable's path, memory,
 // entropy and the CA certificates. Step G0 has no window: Godot runs with
-// the headless display server and the Dummy audio driver.
+// the headless display server and the Dummy audio driver. Step G2 adds
+// game controllers (JoypadR5).
 class OS_R5 : public OS_Unix {
 	MainLoop *main_loop = nullptr;
+	JoypadR5 *joypad = nullptr;
 
 	virtual void delete_main_loop() override;
 

@@ -5,8 +5,9 @@
 # r5-operating-system/r5os). R5 is Haiku-based; this builds with the Haiku
 # cross compiler on a Linux build host (WSL), or natively on R5.
 #
-# Step G0: headless only. Vulkan, OpenGL, SDL and AccessKit stay off until
-# the steps that add the window (G1), Compatibility (G5) and controllers (G4).
+# Step G0 was headless; G1 added the window drawn with Vulkan, G2 input and
+# game controllers (R5's own Game Kit, not SDL). OpenGL and AccessKit stay
+# off until Compatibility (G5) and the steps after it.
 
 import os
 import sys
@@ -38,12 +39,12 @@ def get_opts():
         ),
         (
             "r5_lib_path",
-            "Folder(s) with R5's own libraries (libr5storage.so), separated by ':'",
+            "Folder(s) with R5's own libraries (libr5storage.so, libr5game.so), separated by ':'",
             os.environ.get("R5_LIB_PATH", ""),
         ),
         (
             "r5_include_path",
-            "Folder(s) with R5's own headers (R5Storage.h), separated by ':'",
+            "Folder(s) with R5's own headers (R5Storage.h, GameController.h), separated by ':'",
             os.environ.get("R5_INCLUDE_PATH", ""),
         ),
     ]
@@ -117,4 +118,6 @@ def configure(env: "SConsEnvironment"):
     # Unix drivers use (headers in develop/headers/bsd and /gnu, which
     # Haiku's compiler searches by default). libbe: BPath, for
     # libr5storage, and the window (BApplication, BWindow, BView, BScreen). libr5storage: the person's standard folders.
-    env.Append(LIBS=["network", "bsd", "gnu", "be", "r5storage"])
+    # libgame: set_mouse_position() (<WindowScreen.h>), for the captured
+    # and confined pointer. libr5game: game controllers (BGameController).
+    env.Append(LIBS=["network", "bsd", "gnu", "be", "game", "r5storage", "r5game"])
