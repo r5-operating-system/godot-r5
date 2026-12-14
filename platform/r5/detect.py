@@ -74,6 +74,9 @@ def get_flags():
         # The Compatibility renderer: desktop OpenGL through Haiku's BGLView
         # (libGL from libglvnd, Mesa's EGL driver: llvmpipe or Zink).
         "opengl3": True,
+        # No EGL or GLES: BGLView makes the GL context (EGL_ENABLED would
+        # come with ANGLE in drivers/gl_context/SCsub).
+        "angle": False,
         "sdl": False,
         "accesskit": False,
     }
