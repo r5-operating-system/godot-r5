@@ -69,8 +69,8 @@ public:
 };
 
 // The view Godot draws in, and where its input comes from: the focus view
-// gets the keys and the input method (BWindow sends B_KEY_DOWN, B_KEY_UP,
-// B_UNMAPPED_KEY_*, B_MODIFIERS_CHANGED and B_INPUT_METHOD_EVENT to it), and
+// gets the input method (BWindow sends B_MODIFIERS_CHANGED and
+// B_INPUT_METHOD_EVENT to it; the keys come through Window), and
 // the pointer's messages come to the view under it. Its hooks run on the
 // BWindow thread with the window locked, as all of Window's input state.
 class GodotView : public BView {
@@ -84,10 +84,12 @@ public:
 	virtual void MouseUp(BPoint p_where) override;
 	virtual void MouseMoved(BPoint p_where, uint32 p_transit, const BMessage *p_drag) override;
 
+	// A key message for the game (Window::DispatchMessage()).
+	void Key(BMessage *p_message, bool p_down);
+
 private:
 	r5_platform::Window *owner;
 
-	void _key(BMessage *p_message, bool p_down);
 	void _input_method(BMessage *p_message);
 	uint32 _modifiers(const BMessage *p_message);
 };
@@ -99,16 +101,40 @@ public:
 		view = new GodotView(Bounds(), this);
 		AddChild(view);
 		view->MakeFocus(true);
+	}
 
-		// BWindow's edit shortcuts (Window.cpp, _InitData()) would turn
-		// Alt+X, Alt+C, Alt+V and Alt+A into B_CUT, B_COPY, B_PASTE and
-		// B_SELECT_ALL for the focus view, and the game would never see
-		// those keys. Alt+Q and Alt+W stay, as in every Haiku program: they
-		// ask the game to close (owner's choice, 14 Dec 2026).
-		RemoveShortcut('X', B_COMMAND_KEY);
-		RemoveShortcut('C', B_COMMAND_KEY);
-		RemoveShortcut('V', B_COMMAND_KEY);
-		RemoveShortcut('A', B_COMMAND_KEY);
+	// The keys, before BWindow sees them, as SDL's Haiku backend does
+	// (SDL_BWin::DispatchMessage()). BWindow::_HandleKeyDown() eats every
+	// key pressed with Command (Alt) and turns some others into its own
+	// functions, so the game would never get Alt+C or Alt+Left. Only the
+	// keys that belong to the system still go to BWindow, and the game
+	// does not get them: Alt+Q and Alt+W ask the game to close, as in
+	// every Haiku program (owner's choice, 14 Dec 2026), Ctrl+Tab is the
+	// Deskbar's switcher and PrtScr takes a screenshot.
+	virtual void DispatchMessage(BMessage *p_message, BHandler *p_target) override {
+		switch (p_message->what) {
+			case B_KEY_DOWN:
+			case B_UNMAPPED_KEY_DOWN:
+			case B_KEY_UP:
+			case B_UNMAPPED_KEY_UP: {
+				const bool down = p_message->what == B_KEY_DOWN || p_message->what == B_UNMAPPED_KEY_DOWN;
+				int32 key;
+				if (p_message->FindInt32("key", &key) != B_OK || key < 0 || key >= 256) {
+					break;
+				}
+				if (down && _is_system_key(p_message, key)) {
+					system_keys[key] = true;
+					break;
+				}
+				if (!down && system_keys[key]) {
+					system_keys[key] = false;
+					return;
+				}
+				view->Key(p_message, down);
+				return;
+			}
+		}
+		BWindow::DispatchMessage(p_message, p_target);
 	}
 
 	virtual ~Window() {
@@ -269,6 +295,26 @@ public:
 private:
 	BLocker queue_lock;
 	std::deque<WindowEvent> queue;
+	// The keys whose press went to BWindow: their release does too.
+	bool system_keys[256] = {};
+
+	// The keys BWindow::_HandleKeyDown() (Window.cpp) keeps for the system.
+	static bool _is_system_key(BMessage *p_message, int32 p_key) {
+		const char *bytes;
+		if (p_message->what != B_KEY_DOWN || p_message->FindString("bytes", &bytes) != B_OK) {
+			return false;
+		}
+		int32 modifiers = 0;
+		p_message->FindInt32("modifiers", &modifiers);
+		const char c = bytes[0];
+		if ((modifiers & B_COMMAND_KEY) != 0 && (c == 'q' || c == 'Q' || c == 'w' || c == 'W')) {
+			return true;
+		}
+		if ((modifiers & B_CONTROL_KEY) != 0 && (c == B_TAB || p_key == 0x11)) {
+			return true;
+		}
+		return c == B_FUNCTION_KEY && p_key == B_PRINT_KEY;
+	}
 };
 
 // Godot's cursor shapes as Haiku's system cursors, the way SDL's Haiku
@@ -338,7 +384,7 @@ uint32 GodotView::_modifiers(const BMessage *p_message) {
 	return keymap_physical_modifiers(owner->last_modifiers);
 }
 
-void GodotView::_key(BMessage *p_message, bool p_down) {
+void GodotView::Key(BMessage *p_message, bool p_down) {
 	int32 key;
 	if (p_message->FindInt32("key", &key) != B_OK) {
 		return;
@@ -454,15 +500,9 @@ void GodotView::_input_method(BMessage *p_message) {
 
 void GodotView::MessageReceived(BMessage *p_message) {
 	switch (p_message->what) {
-		// Not BView::KeyDown(): it would move the keyboard focus on Tab.
-		case B_KEY_DOWN:
-		case B_UNMAPPED_KEY_DOWN:
-			_key(p_message, true);
-			break;
-		case B_KEY_UP:
-		case B_UNMAPPED_KEY_UP:
-			_key(p_message, false);
-			break;
+		// The key messages do not come here: Window::DispatchMessage()
+		// takes them before BWindow and BView::KeyDown() (which would move
+		// the keyboard focus on Tab).
 		case B_MODIFIERS_CHANGED:
 			// The modifier key itself comes as a key message as well.
 			_modifiers(p_message);
