@@ -1,0 +1,19 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: MIT
+# Copyright 2026 R5 Operating System Contributors
+from misc.utility.scons_hints import *
+
+Import("env")
+
+common_r5 = [
+    "os_r5.cpp",
+    "r5_system.cpp",
+]
+
+if env["library_type"] == "executable":
+    common_r5 += ["godot_r5.cpp"]
+else:
+    print("R5: only library_type=executable is supported.")
+    Exit(255)
+
+prog = env.add_program("#bin/godot", common_r5)

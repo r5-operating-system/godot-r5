@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: MIT
+# Copyright 2026 R5 Operating System Contributors
+#
+# The R5 Operating System platform (docs/design/GODOT.md in
+# r5-operating-system/r5os). R5 is Haiku-based; this builds with the Haiku
+# cross compiler on a Linux build host (WSL), or natively on R5.
+#
+# Step G0: headless only. Vulkan, OpenGL, SDL and AccessKit stay off until
+# the steps that add the window (G1), Compatibility (G5) and controllers (G4).
+
+import os
+import sys
+from typing import TYPE_CHECKING
+
+from methods import print_error
+from platform_methods import validate_arch
+
+if TYPE_CHECKING:
+    from SCons.Script.SConscript import SConsEnvironment
+
+
+def get_name():
+    return "R5"
+
+
+def can_build():
+    # A Haiku cross toolchain is named by r5_cross_tools; on R5 itself the
+    # system compiler is used.
+    return os.name == "posix" and sys.platform != "darwin"
+
+
+def get_opts():
+    return [
+        (
+            "r5_cross_tools",
+            "Haiku cross toolchain: the folder with bin/x86_64-unknown-haiku-g++ and sysroot/ (empty on R5 itself)",
+            os.environ.get("R5_CROSS_TOOLS", ""),
+        ),
+        (
+            "r5_lib_path",
+            "Folder(s) with R5's own libraries (libr5storage.so), separated by ':'",
+            os.environ.get("R5_LIB_PATH", ""),
+        ),
+        (
+            "r5_include_path",
+            "Folder(s) with R5's own headers (R5Storage.h), separated by ':'",
+            os.environ.get("R5_INCLUDE_PATH", ""),
+        ),
+    ]
+
+
+def get_doc_classes():
+    return []
+
+
+def get_doc_path():
+    return "doc_classes"
+
+
+def get_flags():
+    return {
+        "arch": "x86_64",
+        "supported": [],
+        # G0 is headless. The window and Vulkan come in G1.
+        "vulkan": False,
+        "opengl3": False,
+        "sdl": False,
+        "accesskit": False,
+    }
+
+
+def configure(env: "SConsEnvironment"):
+    validate_arch(env["arch"], get_name(), ["x86_64"])
+
+    ## Compiler
+
+    cross = env["r5_cross_tools"]
+    if cross:
+        prefix = os.path.join(cross, "bin", "x86_64-unknown-haiku-")
+        for tool in ["g++", "gcc", "ar", "ranlib"]:
+            if not os.path.isfile(prefix + tool):
+                print_error(f"R5: {prefix + tool} not found (r5_cross_tools).")
+                sys.exit(255)
+        env["CXX"] = prefix + "g++"
+        env["CC"] = prefix + "gcc"
+        env["AR"] = prefix + "ar"
+        env["RANLIB"] = prefix + "ranlib"
+        env["LINK"] = prefix + "g++"
+
+    for path in env["r5_include_path"].split(":"):
+        if path:
+            env.Append(CPPPATH=[path])
+    for path in env["r5_lib_path"].split(":"):
+        if path:
+            env.Append(LIBPATH=[path])
+
+    ## Flags
+
+    env.Prepend(CPPPATH=["#platform/r5"])
+    env.Append(
+        CPPDEFINES=[
+            "R5_ENABLED",
+            "UNIX_ENABLED",
+        ]
+    )
+
+    # libroot holds libc, libm and pthreads. libnetwork: sockets and
+    # getifaddrs(). libbsd and libgnu: the BSD and GNU extensions Godot's
+    # Unix drivers use (headers in develop/headers/bsd and /gnu, which
+    # Haiku's compiler searches by default). libbe: BPath, for
+    # libr5storage. libr5storage: the person's standard folders.
+    env.Append(LIBS=["network", "bsd", "gnu", "be", "r5storage"])
