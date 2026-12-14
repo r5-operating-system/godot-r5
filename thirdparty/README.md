@@ -536,6 +536,7 @@ Files extracted from upstream source:
 Patches:
 
 - `0001-backport-upstream-commit-63f2f57.patch` ([GH-121974](https://github.com/godotengine/godot/pull/121974))
+- `0002-r5-haiku-platform.patch` (R5: recognise Haiku and R5 Operating System as a platform)
 
 
 ## libbacktrace

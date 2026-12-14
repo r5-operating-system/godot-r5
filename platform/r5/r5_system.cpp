@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright 2026 R5 Operating System Contributors */
+
+#include "r5_system.h"
+
+#include <kernel/OS.h>
+#include <kernel/image.h>
+#include <storage/FindDirectory.h>
+#include <storage/Path.h>
+
+#include <R5Storage.h>
+
+#include <cstring>
+
+static bool _copy_path(const char *p_path, char *p_buffer, size_t p_size) {
+	if (p_path == nullptr || p_size == 0) {
+		return false;
+	}
+	size_t length = strlen(p_path);
+	if (length == 0 || length >= p_size) {
+		return false;
+	}
+	memcpy(p_buffer, p_path, length + 1);
+	return true;
+}
+
+static bool _find_directory(directory_which p_which, char *p_buffer, size_t p_size) {
+	BPath path;
+	if (find_directory(p_which, &path) != B_OK) {
+		return false;
+	}
+	return _copy_path(path.Path(), p_buffer, p_size);
+}
+
+static bool _find_user_folder(r5_user_folder p_folder, char *p_buffer, size_t p_size) {
+	// libr5storage (docs/LIBR5.md, "Storage calls"): the standard folders
+	// of the person this program runs as.
+	BPath path;
+	if (r5_find_user_folder(p_folder, &path) != B_OK) {
+		return false;
+	}
+	return _copy_path(path.Path(), p_buffer, p_size);
+}
+
+bool r5_platform_find_folder(R5PlatformFolder p_folder, char *p_buffer, size_t p_size) {
+	switch (p_folder) {
+		case R5_PLATFORM_FOLDER_SETTINGS:
+			return _find_directory(B_USER_SETTINGS_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_DATA:
+			return _find_directory(B_USER_DATA_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_CACHE:
+			return _find_directory(B_USER_CACHE_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_SYSTEM_DATA:
+			return _find_directory(B_SYSTEM_DATA_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_DESKTOP:
+			return _find_directory(B_DESKTOP_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_DOCUMENTS:
+			return _find_user_folder(R5_USER_DOCUMENTS_FOLDER, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_PICTURES:
+			return _find_user_folder(R5_USER_PICTURES_FOLDER, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_VIDEOS:
+			return _find_user_folder(R5_USER_VIDEOS_FOLDER, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_DOWNLOADS:
+			return _find_user_folder(R5_USER_DOWNLOADS_FOLDER, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_MUSIC:
+			return _find_user_folder(R5_USER_MUSIC_FOLDER, p_buffer, p_size);
+	}
+	return false;
+}
+
+bool r5_platform_executable_path(char *p_buffer, size_t p_size) {
+	image_info info;
+	int32 cookie = 0;
+	while (get_next_image_info(B_CURRENT_TEAM, &cookie, &info) == B_OK) {
+		if (info.type == B_APP_IMAGE) {
+			return _copy_path(info.name, p_buffer, p_size);
+		}
+	}
+	return false;
+}
+
+bool r5_platform_memory(uint64_t *r_physical, uint64_t *r_free, uint64_t *r_available) {
+	system_info info;
+	if (get_system_info(&info) != B_OK) {
+		return false;
+	}
+	const uint64_t page = B_PAGE_SIZE;
+	*r_physical = info.max_pages * page;
+	*r_free = info.used_pages < info.max_pages ? (info.max_pages - info.used_pages) * page : 0;
+	*r_available = *r_free + info.free_swap_pages * page;
+	return true;
+}
