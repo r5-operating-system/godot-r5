@@ -6,7 +6,8 @@
 # cross compiler on a Linux build host (WSL), or natively on R5.
 #
 # Step G0 was headless; G1 added the window drawn with Vulkan, G2 input and
-# game controllers (R5's own Game Kit, not SDL). OpenGL and AccessKit stay
+# game controllers (R5's own Game Kit, not SDL), G3 sound (Haiku's Media
+# Kit). OpenGL and AccessKit stay
 # off until Compatibility (G5) and the steps after it.
 
 import os
@@ -120,4 +121,5 @@ def configure(env: "SConsEnvironment"):
     # libr5storage, and the window (BApplication, BWindow, BView, BScreen). libr5storage: the person's standard folders.
     # libgame: set_mouse_position() (<WindowScreen.h>), for the captured
     # and confined pointer. libr5game: game controllers (BGameController).
-    env.Append(LIBS=["network", "bsd", "gnu", "be", "game", "r5storage", "r5game"])
+    # libmedia: BSoundPlayer and BMediaRecorder (sound, step G3).
+    env.Append(LIBS=["network", "bsd", "gnu", "be", "game", "media", "r5storage", "r5game"])

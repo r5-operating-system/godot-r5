@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "audio_driver_media_kit.h"
+
 #include "drivers/unix/os_unix.h"
 
 class JoypadR5;
@@ -11,12 +13,13 @@ class MainLoop;
 // The OS layer of R5 Operating System. Files, folders, threads, sockets,
 // processes and libraries come from OS_Unix; this class adds what is R5's
 // own: its name, the person's folders, the executable's path, memory,
-// entropy and the CA certificates. Step G0 has no window: Godot runs with
-// the headless display server and the Dummy audio driver. Step G2 adds
-// game controllers (JoypadR5).
+// entropy and the CA certificates. Step G1 added the window, G2 input and
+// game controllers (JoypadR5), G3 sound (AudioDriverMediaKit; the Dummy
+// driver when the media_server cannot be reached).
 class OS_R5 : public OS_Unix {
 	MainLoop *main_loop = nullptr;
 	JoypadR5 *joypad = nullptr;
+	AudioDriverMediaKit driver_media_kit;
 
 	virtual void delete_main_loop() override;
 
