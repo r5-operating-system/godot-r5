@@ -808,6 +808,20 @@ int64_t DisplayServerR5::window_get_native_handle(DisplayServerEnums::HandleType
 }
 
 void DisplayServerR5::process_events() {
+	// The editor rescans its files when it comes back (EditorNode,
+	// NOTIFICATION_APPLICATION_FOCUS_IN); a game may pause. Once per change,
+	// as WM_ACTIVATEAPP in DisplayServerWindows.
+	bool app_active;
+	while (r5_platform::app_pop_activation(app_active)) {
+		if (app_active == app_focused) {
+			continue;
+		}
+		app_focused = app_active;
+		if (OS::get_singleton()->get_main_loop()) {
+			OS::get_singleton()->get_main_loop()->notification(app_focused ? MainLoop::NOTIFICATION_APPLICATION_FOCUS_IN : MainLoop::NOTIFICATION_APPLICATION_FOCUS_OUT);
+		}
+	}
+
 	r5_platform::WindowEvent event;
 	while (r5_platform::window_pop_event(main_window.window, event)) {
 		switch (event.type) {
@@ -858,6 +872,24 @@ void DisplayServerR5::process_events() {
 			} break;
 			case r5_platform::WINDOW_EVENT_CLOSE_REQUEST: {
 				_send_window_event(DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
+			} break;
+			case r5_platform::WINDOW_EVENT_DROP_FILES: {
+				if (!main_window.drop_files_callback.is_valid()) {
+					break;
+				}
+				Vector<String> files;
+				for (const std::string &file : event.files) {
+					files.push_back(String::utf8(file.data(), file.size()));
+				}
+				// As DisplayServerX11 calls it.
+				Variant v_files = files;
+				const Variant *v_args[1] = { &v_files };
+				Variant ret;
+				Callable::CallError ce;
+				main_window.drop_files_callback.callp((const Variant **)&v_args, 1, ret, ce);
+				if (ce.error != Callable::CallError::CALL_OK) {
+					ERR_PRINT(vformat("Failed to execute drop files callback: %s.", Variant::get_callable_error_text(main_window.drop_files_callback, v_args, 1, ce)));
+				}
 			} break;
 			case r5_platform::WINDOW_EVENT_MINIMIZED: {
 				main_window.minimized = event.flag;

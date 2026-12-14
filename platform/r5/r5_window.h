@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // The Haiku side of DisplayServerR5: the BApplication, the BWindow with its
 // BView, and the screens. Only plain types cross this header, so Godot's
@@ -24,6 +25,10 @@ namespace r5_platform {
 bool app_start();
 // Quits the BApplication and waits for its thread.
 void app_stop();
+// The oldest queued change of the program being the active one
+// (BApplication::AppActivated()): r_active true when it became active. False
+// when the queue is empty.
+bool app_pop_activation(bool &r_active);
 
 enum WindowEventType {
 	WINDOW_EVENT_RECT, // x, y, width, height: the content area moved or resized
@@ -54,6 +59,8 @@ enum WindowEventType {
 	WINDOW_EVENT_IME_UPDATE,
 	// The confirmed text of an input method.
 	WINDOW_EVENT_IME_COMMIT,
+	// Files dropped on the view (from Tracker): files, their paths.
+	WINDOW_EVENT_DROP_FILES,
 };
 
 struct WindowEvent {
@@ -79,6 +86,7 @@ struct WindowEvent {
 	int32_t selection_start = 0;
 	int32_t selection_length = 0;
 	std::string text;
+	std::vector<std::string> files;
 };
 
 // Godot's mouse modes (DisplayServerEnums::MouseMode, same order).

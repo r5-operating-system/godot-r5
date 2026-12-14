@@ -16,6 +16,7 @@ common_r5 = [
     "joypad_r5.cpp",
     "r5_audio.cpp",
     "audio_driver_media_kit.cpp",
+    "thread_r5.cpp",
 ]
 
 if env["vulkan"]:

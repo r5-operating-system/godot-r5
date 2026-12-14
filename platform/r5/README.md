@@ -17,6 +17,8 @@ Step G3: sound and the microphone.
 
 Step G5: the Compatibility renderer (OpenGL).
 
+Step E0: the editor builds (`target=editor`) and imports and exports a project headless. Threads get a 1 MiB stack, files dropped from Tracker reach Godot, and Godot hears when the program becomes the active one.
+
 ## Build
 
 From a Linux host with a Haiku x86_64 cross toolchain and R5's libraries (r5os: `scripts/build-godot.sh` does this):
@@ -68,6 +70,12 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 - Input methods: while Godot asks for one (a focused `LineEdit`), the view is `B_INPUT_METHOD_AWARE` and takes `B_INPUT_METHOD_EVENT` the way `BTextView` does: text not yet confirmed is `ime_get_text()`, confirmed text is typed, and a location request is answered with the place Godot gives. Otherwise input_server types for the view, dead keys included.
 - Game controllers: `JoypadR5` (`joypad_r5.cpp`, the Be side in `r5_joypad.cpp`) uses R5's Game Kit, `BGameController` in libr5game, read once a frame on the main thread as `JoypadSDL` is on the other desktops. A controller with a mapping reports the standard layout, which has Godot's order; one without reports its raw axes, buttons and first hat, with SDL's GUID so Godot's own database can map it. Rumble, motion sensors and plugging in and out come from the same class.
 
+## The program and its threads
+
+- When one of the program's windows becomes the active window, the registrar sends `B_APP_ACTIVATED` (`BApplication::AppActivated()`), and again when another program takes over. Godot gets `NOTIFICATION_APPLICATION_FOCUS_IN` and `_OUT` once per change, as from `WM_ACTIVATEAPP` on Windows. The editor rescans its files then; a game may pause.
+- Files dropped from Tracker arrive as a dropped message with `refs` (`B_SIMPLE_DATA`), the way Haiku's own programs take them; their paths go to the window's drop-files callback. With OpenGL a drop on the `BGLView` goes to the Godot view.
+- Godot's `Thread` is the R5 one (`platform_thread.h`, `thread_r5.cpp`, `PLATFORM_THREAD_OVERRIDE`): Apple's `drivers/apple/thread_apple.cpp` without its QoS classes. A new thread on Haiku gets 256 KiB of stack (`USER_STACK_SIZE`); Godot's get 1 MiB, 2 MiB in a build without optimisation, as on Apple, where Godot found 512 KiB too small for SPIRV-Cross.
+
 ## Sound
 
 `AudioDriverMediaKit` (`audio_driver_media_kit.cpp`, the Haiku side in `r5_audio.cpp`) is Haiku's Media Kit, in the shape of Godot's CoreAudio driver, which the system also calls back:
@@ -90,6 +98,7 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 | `thirdparty/libogg/ogg/os_types.h` | The Haiku case uses `int16_t` … `uint64_t` from `stdint.h` | It said `long long`, but on x86_64 Haiku `int64_t` is `long`, and Godot's Theora code passes `int64_t*`. Recorded as `thirdparty/libogg/patches/0001-r5-haiku-stdint-types.patch` |
 | `thirdparty/README.md` | Lists both patches | Godot's rule for third-party patches |
 | `drivers/gl_context/SCsub` | `r5` in the list of platforms that build glad's `gl.c` with `GLAD_ENABLED` | The Compatibility renderer loads OpenGL through glad (step G5) |
+| `drivers/unix/thread_posix.cpp` | Its empty `init_thread_posix()` also for `R5_ENABLED` with `PLATFORM_THREAD_OVERRIDE`, not only for Apple | R5 has its own `Thread` (step E0); Godot's POSIX one would set functions on a class that has none |
 
 ## Licence
 

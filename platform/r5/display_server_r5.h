@@ -61,6 +61,9 @@ class DisplayServerR5 : public DisplayServer {
 	};
 	CustomCursor custom_cursors[DisplayServerEnums::CURSOR_MAX];
 	BitField<MouseButtonMask> last_button_state = MouseButtonMask::NONE;
+	// The program is the active one (B_APP_ACTIVATED), for
+	// NOTIFICATION_APPLICATION_FOCUS_IN and _OUT.
+	bool app_focused = false;
 	Point2 last_mouse_pos;
 	bool last_mouse_pos_valid = false;
 	String ime_text;
