@@ -28,7 +28,7 @@ scons platform=r5 target=template_debug arch=x86_64 \
 | File | Change | Why |
 |---|---|---|
 | `thirdparty/jolt_physics/Jolt/Core/Core.h` | `JPH_PLATFORM_HAIKU` for `__HAIKU__`, and in the list that defines `JPH_BREAKPOINT` | Jolt stops with "Unknown platform" otherwise. Its semaphore falls back to `std::mutex` and `std::condition_variable`. Recorded as `thirdparty/jolt_physics/patches/0002-r5-haiku-platform.patch` |
-| `drivers/unix/dir_access_unix.cpp` | Under `R5_ENABLED`, `get_next()` always asks `stat()` whether an entry is a folder | Haiku's `struct dirent` has no `d_type` |
+| `drivers/unix/dir_access_unix.cpp` | Under `R5_ENABLED`, `get_next()` always asks `stat()` whether an entry is a folder, and `make_dir()` reports a folder that exists as `ERR_ALREADY_EXISTS` when `mkdir()` fails with another error | Haiku's `struct dirent` has no `d_type`; Haiku's file systems check write permission on the parent before they look for the name, so `mkdir("/boot/home/users")` gives `EACCES`, and `make_dir_recursive()` (which starts at `/`) stopped there |
 | `thirdparty/libogg/ogg/os_types.h` | The Haiku case uses `int16_t` … `uint64_t` from `stdint.h` | It said `long long`, but on x86_64 Haiku `int64_t` is `long`, and Godot's Theora code passes `int64_t*`. Recorded as `thirdparty/libogg/patches/0001-r5-haiku-stdint-types.patch` |
 | `thirdparty/README.md` | Lists both patches | Godot's rule for third-party patches |
 
