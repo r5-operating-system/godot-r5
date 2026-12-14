@@ -5,10 +5,13 @@
 
 #include <kernel/OS.h>
 #include <kernel/image.h>
+#include <storage/Directory.h>
 #include <storage/FindDirectory.h>
 #include <storage/Path.h>
 
 #include <R5Storage.h>
+
+#include <sys/stat.h>
 
 #include <cstring>
 
@@ -89,4 +92,15 @@ bool r5_platform_memory(uint64_t *r_physical, uint64_t *r_free, uint64_t *r_avai
 	*r_free = info.used_pages < info.max_pages ? (info.max_pages - info.used_pages) * page : 0;
 	*r_available = *r_free + info.free_swap_pages * page;
 	return true;
+}
+
+R5PlatformCreateResult r5_platform_create_directory(const char *p_path) {
+	switch (create_directory(p_path, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH)) {
+		case B_OK:
+			return R5_PLATFORM_CREATE_OK;
+		case B_NOT_A_DIRECTORY:
+			return R5_PLATFORM_CREATE_NOT_A_DIRECTORY;
+		default:
+			return R5_PLATFORM_CREATE_FAILED;
+	}
 }

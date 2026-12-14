@@ -29,6 +29,16 @@ bool r5_platform_find_folder(R5PlatformFolder p_folder, char *p_buffer, size_t p
 // The path of this program's executable (the team's application image).
 bool r5_platform_executable_path(char *p_buffer, size_t p_size);
 
+enum R5PlatformCreateResult {
+	R5_PLATFORM_CREATE_OK, // made, or it was there already
+	R5_PLATFORM_CREATE_NOT_A_DIRECTORY, // a part of the path is a file
+	R5_PLATFORM_CREATE_FAILED,
+};
+
+// Haiku's create_directory() (Directory.h): makes p_path and every missing
+// folder above it, mode 0775 like Godot's make_dir().
+R5PlatformCreateResult r5_platform_create_directory(const char *p_path);
+
 // Bytes of memory from get_system_info(): all, unused, and unused plus
 // free swap.
 bool r5_platform_memory(uint64_t *r_physical, uint64_t *r_free, uint64_t *r_available);

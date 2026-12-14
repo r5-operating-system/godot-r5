@@ -351,20 +351,6 @@ Error DirAccessUnix::make_dir(String p_dir) {
 		return ERR_ALREADY_EXISTS;
 	}
 
-#if defined(R5_ENABLED)
-	// R5: Haiku's file systems check write permission on the parent before
-	// they look for the name (BFS: bfs_create_dir()), so mkdir() of a folder
-	// that exists in a folder this user cannot write, such as /boot/home,
-	// fails with EACCES instead of EEXIST. make_dir_recursive() walks every
-	// level from "/", so report an existing folder as one.
-	{
-		struct stat flags = {};
-		if (stat(p_dir.utf8().get_data(), &flags) == 0 && S_ISDIR(flags.st_mode)) {
-			return ERR_ALREADY_EXISTS;
-		}
-	}
-#endif // R5_ENABLED
-
 	return ERR_CANT_CREATE;
 }
 
