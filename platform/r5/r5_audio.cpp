@@ -51,7 +51,6 @@ struct AudioOutput {
 	BSoundPlayer *player = nullptr;
 	AudioOutputFunc func = nullptr;
 	void *cookie = nullptr;
-	bigtime_t buffer_duration = 0;
 
 	static void play(void *p_cookie, void *p_buffer, size_t p_size, const media_raw_audio_format &p_format) {
 		AudioOutput *output = static_cast<AudioOutput *>(p_cookie);
@@ -83,10 +82,6 @@ AudioOutput *audio_output_open(const char *p_name, int p_rate, int p_channels, i
 	// it took (the hook gets the format of each).
 	const media_raw_audio_format taken = output->player->Format();
 	r_format = _format_of(taken);
-	const int frame_bytes = r_format.channels * int(taken.format & media_raw_audio_format::B_AUDIO_SIZE_MASK);
-	if (r_format.rate > 0 && frame_bytes > 0 && taken.buffer_size > 0) {
-		output->buffer_duration = bigtime_t(taken.buffer_size / frame_bytes) * 1000000 / r_format.rate;
-	}
 	return output;
 }
 
@@ -99,9 +94,11 @@ void audio_output_stop(AudioOutput *p_output) {
 }
 
 double audio_output_latency(AudioOutput *p_output) {
-	// The way to the output after the node (BMediaRoster::GetLatencyFor()),
-	// plus the buffer being filled.
-	return double(p_output->player->Latency() + p_output->buffer_duration) / 1000000.0;
+	// BMediaRoster::GetLatencyFor() of the player's node: the way to the
+	// output after it (the mixer and the sound card's driver) plus its own
+	// share of a buffer (SoundPlayNode: three quarters) and its scheduling
+	// latency. That already counts the buffer being filled.
+	return double(p_output->player->Latency()) / 1000000.0;
 }
 
 void audio_output_close(AudioOutput *p_output) {
