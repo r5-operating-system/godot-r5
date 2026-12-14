@@ -14,6 +14,14 @@
 #include "core/profiling/profiling.h"
 #include "main/main.h"
 #include "servers/display/display_server.h"
+#include "core/templates/hash_set.h"
+#include "modules/modules_enabled.gen.h" // For freetype.
+
+#ifdef MODULE_FREETYPE_ENABLED
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_TRUETYPE_TABLES_H
+#endif
 
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -245,6 +253,170 @@ Error OS_R5::get_entropy(uint8_t *r_buffer, int p_bytes) {
 		ofs += chunk;
 	}
 	return OK;
+}
+
+// Haiku's own `open` command, as the Linux port runs xdg-open: a path or a
+// file:// URL opens with the file's preferred program (a folder in
+// Tracker), other URLs with the program for their scheme (src/bin/open.cpp).
+Error OS_R5::shell_open(const String &p_uri) {
+	String target = p_uri;
+	if (target.begins_with("file://")) {
+		target = target.substr(7).uri_file_decode();
+	}
+	List<String> args;
+	args.push_back(target);
+	int exit_code = 0;
+	const Error err = execute("open", args, nullptr, &exit_code);
+	if (err != OK) {
+		return err;
+	}
+	return exit_code == 0 ? OK : FAILED;
+}
+
+// Haiku's `trash` command (src/bin/trash.cpp): into the volume's Trash,
+// with the original place written down, so Tracker can put it back.
+Error OS_R5::move_to_trash(const String &p_path) {
+	String path = p_path;
+	if (path.ends_with("/") && path.length() > 1) {
+		path = path.substr(0, path.length() - 1);
+	}
+	List<String> args;
+	args.push_back(path);
+	int exit_code = 0;
+	const Error err = execute("trash", args, nullptr, &exit_code);
+	if (err != OK) {
+		return err;
+	}
+	return exit_code == 0 ? OK : FAILED;
+}
+
+#ifdef MODULE_FREETYPE_ENABLED
+// OS/2 usWidthClass (1-9) as a percentage of the normal width, the values
+// of the OpenType specification (the "OS/2" table, usWidthClass).
+static int _stretch_from_width_class(int p_class) {
+	static const int kStretch[] = { 50, 62, 75, 87, 100, 112, 125, 150, 200 };
+	return (p_class >= 1 && p_class <= 9) ? kStretch[p_class - 1] : 100;
+}
+
+static void _read_faces_in(FT_Library p_library, const String &p_folder, Vector<String> &r_paths) {
+	Ref<DirAccess> da = DirAccess::open(p_folder);
+	if (da.is_null()) {
+		return;
+	}
+	da->set_include_hidden(false);
+	for (const String &dir : da->get_directories()) {
+		_read_faces_in(p_library, p_folder.path_join(dir), r_paths);
+	}
+	for (const String &file : da->get_files()) {
+		const String ext = file.get_extension().to_lower();
+		if (ext == "ttf" || ext == "otf" || ext == "ttc" || ext == "otc") {
+			r_paths.push_back(p_folder.path_join(file));
+		}
+	}
+}
+#endif
+
+// The faces in app_server's four font folders, read with Godot's own
+// FreeType: Haiku has no public call that gives a font's file (Font.h).
+void OS_R5::_read_font_faces() const {
+	MutexLock lock(font_faces_mutex);
+	if (font_faces_read) {
+		return;
+	}
+	font_faces_read = true;
+#ifdef MODULE_FREETYPE_ENABLED
+	FT_Library library;
+	if (FT_Init_FreeType(&library) != 0) {
+		return;
+	}
+	Vector<String> paths;
+	const R5PlatformFolder kFolders[] = {
+		R5_PLATFORM_FOLDER_USER_NONPACKAGED_FONTS,
+		R5_PLATFORM_FOLDER_USER_FONTS,
+		R5_PLATFORM_FOLDER_SYSTEM_NONPACKAGED_FONTS,
+		R5_PLATFORM_FOLDER_SYSTEM_FONTS,
+	};
+	for (const R5PlatformFolder folder : kFolders) {
+		const String path = _r5_folder(folder);
+		if (!path.is_empty()) {
+			_read_faces_in(library, path, paths);
+		}
+	}
+	for (const String &path : paths) {
+		const CharString utf8 = path.utf8();
+		FT_Face face;
+		if (FT_New_Face(library, utf8.get_data(), -1, &face) != 0) {
+			continue;
+		}
+		const FT_Long count = face->num_faces;
+		FT_Done_Face(face);
+		for (FT_Long i = 0; i < count; i++) {
+			if (FT_New_Face(library, utf8.get_data(), i, &face) != 0) {
+				continue;
+			}
+			if (face->family_name != nullptr) {
+				FontFace info;
+				info.family = String::utf8(face->family_name);
+				info.path = path;
+				info.italic = (face->style_flags & FT_STYLE_FLAG_ITALIC) != 0;
+				info.weight = (face->style_flags & FT_STYLE_FLAG_BOLD) ? 700 : 400;
+				const TT_OS2 *os2 = static_cast<const TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
+				if (os2 != nullptr) {
+					if (os2->usWeightClass >= 1 && os2->usWeightClass <= 1000) {
+						info.weight = os2->usWeightClass;
+					}
+					info.stretch = _stretch_from_width_class(os2->usWidthClass);
+				}
+				font_faces.push_back(info);
+			}
+			FT_Done_Face(face);
+		}
+	}
+	FT_Done_FreeType(library);
+#endif
+}
+
+Vector<String> OS_R5::get_system_fonts() const {
+	_read_font_faces();
+	HashSet<String> seen;
+	Vector<String> families;
+	for (const FontFace &face : font_faces) {
+		if (!seen.has(face.family)) {
+			seen.insert(face.family);
+			families.push_back(face.family);
+		}
+	}
+	families.sort();
+	return families;
+}
+
+String OS_R5::get_system_font_path(const String &p_font_name, int p_weight, int p_stretch, bool p_italic) const {
+	_read_font_faces();
+	// The generic names, as Haiku's default fonts (Settings, Appearance,
+	// Fonts) are the Noto families.
+	String name = p_font_name.to_lower();
+	if (name == "sans-serif") {
+		name = "noto sans";
+	} else if (name == "serif") {
+		name = "noto serif";
+	} else if (name == "monospace") {
+		name = "noto sans mono";
+	}
+	// The face closest in style, scored as Godot's own font matching does:
+	// italic first, then weight, then width.
+	String best;
+	int best_score = INT_MAX;
+	for (const FontFace &face : font_faces) {
+		if (face.family.to_lower() != name) {
+			continue;
+		}
+		const int score = (face.italic != p_italic ? 10000 : 0) + Math::abs(face.weight - p_weight) + Math::abs(face.stretch - p_stretch);
+		if (score < best_score) {
+			best_score = score;
+			best = face.path;
+		}
+	}
+	return best;
 }
 
 void OS_R5::run() {

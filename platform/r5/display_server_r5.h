@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
+#include "core/templates/list.h"
 #include "servers/display/display_server.h"
 
 class InputEvent;
@@ -19,9 +22,10 @@ class Window;
 struct WindowEvent;
 }
 
-// The display server of R5: one BWindow with one BView, drawn with Vulkan
-// through VK_RFIVE_view_surface. Godot draws its own sub-windows inside it
-// (no FEATURE_SUBWINDOWS), as on Android. The Haiku side is in r5_window.cpp.
+// The display server of R5: each Godot window is a BWindow with one BView,
+// drawn with Vulkan through VK_RFIVE_view_surface (FEATURE_SUBWINDOWS, step
+// E1). With OpenGL there is one window and Godot draws its sub-windows
+// inside it, as on Android. The Haiku side is in r5_window.cpp.
 class DisplayServerR5 : public DisplayServer {
 	GDSOFTCLASS(DisplayServerR5, DisplayServer);
 
@@ -42,9 +46,26 @@ class DisplayServerR5 : public DisplayServer {
 		Callable input_event_callback;
 		Callable input_text_callback;
 		Callable drop_files_callback;
+
+		// Step E1, as DisplayServerX11 keeps them.
+		DisplayServerEnums::WindowID transient_parent = DisplayServerEnums::INVALID_WINDOW_ID;
+		HashSet<DisplayServerEnums::WindowID> transient_children;
+		bool exclusive = false;
+		bool is_popup = false;
+		bool no_focus = false;
+		bool on_top = false;
+		Rect2i parent_safe_rect;
 	};
 
-	WindowData main_window;
+	HashMap<DisplayServerEnums::WindowID, WindowData> windows;
+	DisplayServerEnums::WindowID window_id_counter = DisplayServerEnums::MAIN_WINDOW_ID;
+	DisplayServerEnums::WindowID last_focused_window = DisplayServerEnums::MAIN_WINDOW_ID;
+
+	// Popups (menus, tooltips, the completion list), newest last; a click
+	// outside closes them (mouse_process_popups()), as on X11 and Windows.
+	List<DisplayServerEnums::WindowID> popup_list;
+	uint64_t time_since_popup = 0;
+	uint32_t last_mouse_monitor_buttons = 0;
 
 	String rendering_driver;
 	NativeMenu *native_menu = nullptr;
@@ -64,10 +85,13 @@ class DisplayServerR5 : public DisplayServer {
 	// The program is the active one (B_APP_ACTIVATED), for
 	// NOTIFICATION_APPLICATION_FOCUS_IN and _OUT.
 	bool app_focused = false;
+	// In screen coordinates, so a move from one window into another is not
+	// a jump.
 	Point2 last_mouse_pos;
 	bool last_mouse_pos_valid = false;
 	String ime_text;
 	Vector2i ime_selection;
+	Callable system_theme_changed;
 
 #ifdef GLES3_ENABLED
 	// The Compatibility renderer: OpenGL in a BGLView (r5_window.cpp).
@@ -84,17 +108,25 @@ class DisplayServerR5 : public DisplayServer {
 
 	static void _dispatch_input_events(const Ref<InputEvent> &p_event);
 	void _dispatch_input_event(const Ref<InputEvent> &p_event);
-	void _send_window_event(DisplayServerEnums::WindowEvent p_event);
-	void _update_window_rect(const Rect2i &p_rect);
-	void _apply_size_limits();
+	void _send_window_event(const WindowData &p_wd, DisplayServerEnums::WindowEvent p_event);
+	void _update_window_rect(DisplayServerEnums::WindowID p_window, const Rect2i &p_rect);
+	void _apply_size_limits(DisplayServerEnums::WindowID p_window);
+	void _apply_feel(DisplayServerEnums::WindowID p_window);
+	DisplayServerEnums::WindowID _create_window(DisplayServerEnums::WindowMode p_mode, DisplayServerEnums::VSyncMode p_vsync_mode, uint32_t p_flags, const Rect2i &p_rect, Error &r_error);
+	DisplayServerEnums::WindowID _get_focused_window_or_popup() const;
+	void _process_window_events(DisplayServerEnums::WindowID p_window);
+
+	bool mouse_process_popups();
+	void popup_open(DisplayServerEnums::WindowID p_window);
+	void popup_close(DisplayServerEnums::WindowID p_window);
 
 	void _mouse_update_mode();
 	void _set_modifiers(const Ref<InputEventWithModifiers> &p_event, uint32_t p_modifiers) const;
-	void _key_event(const r5_platform::WindowEvent &p_event);
-	void _mouse_button_event(const r5_platform::WindowEvent &p_event);
-	void _mouse_motion_event(const r5_platform::WindowEvent &p_event);
-	void _mouse_wheel_event(const r5_platform::WindowEvent &p_event);
-	void _ime_commit(const String &p_text);
+	void _key_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event);
+	void _mouse_button_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event);
+	void _mouse_motion_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event);
+	void _mouse_wheel_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event);
+	void _ime_commit(DisplayServerEnums::WindowID p_window, const String &p_text);
 
 public:
 	virtual bool has_feature(DisplayServerEnums::Feature p_feature) const override;
@@ -114,6 +146,12 @@ public:
 	virtual void cursor_set_shape(DisplayServerEnums::CursorShape p_shape) override;
 	virtual DisplayServerEnums::CursorShape cursor_get_shape() const override;
 	virtual void cursor_set_custom_image(const Ref<Resource> &p_cursor, DisplayServerEnums::CursorShape p_shape = DisplayServerEnums::CURSOR_ARROW, const Vector2 &p_hotspot = Vector2()) override;
+
+	virtual bool is_dark_mode_supported() const override;
+	virtual bool is_dark_mode() const override;
+	virtual Color get_accent_color() const override;
+	virtual Color get_base_color() const override;
+	virtual void set_system_theme_change_callback(const Callable &p_callable) override;
 
 	virtual Point2i ime_get_selection() const override;
 	virtual String ime_get_text() const override;
@@ -137,6 +175,15 @@ public:
 	virtual float screen_get_refresh_rate(int p_screen = DisplayServerEnums::SCREEN_OF_MAIN_WINDOW) const override;
 
 	virtual Vector<DisplayServerEnums::WindowID> get_window_list() const override;
+
+	virtual DisplayServerEnums::WindowID create_sub_window(DisplayServerEnums::WindowMode p_mode, DisplayServerEnums::VSyncMode p_vsync_mode, uint32_t p_flags, const Rect2i &p_rect = Rect2i(), bool p_exclusive = false, DisplayServerEnums::WindowID p_transient_parent = DisplayServerEnums::INVALID_WINDOW_ID) override;
+	virtual void show_window(DisplayServerEnums::WindowID p_id) override;
+	virtual void delete_sub_window(DisplayServerEnums::WindowID p_id) override;
+
+	virtual DisplayServerEnums::WindowID window_get_active_popup() const override;
+	virtual void window_set_popup_safe_rect(DisplayServerEnums::WindowID p_window, const Rect2i &p_rect) override;
+	virtual Rect2i window_get_popup_safe_rect(DisplayServerEnums::WindowID p_window) const override;
+	virtual void window_set_exclusive(DisplayServerEnums::WindowID p_window, bool p_exclusive) override;
 	virtual DisplayServerEnums::WindowID get_window_at_screen_position(const Point2i &p_position) const override;
 
 	virtual void window_attach_instance_id(ObjectID p_instance, DisplayServerEnums::WindowID p_window = DisplayServerEnums::MAIN_WINDOW_ID) override;

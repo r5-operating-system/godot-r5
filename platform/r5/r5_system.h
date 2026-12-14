@@ -20,6 +20,11 @@ enum R5PlatformFolder {
 	R5_PLATFORM_FOLDER_VIDEOS,
 	R5_PLATFORM_FOLDER_DOWNLOADS,
 	R5_PLATFORM_FOLDER_MUSIC,
+	// The four font folders app_server reads (step E1).
+	R5_PLATFORM_FOLDER_SYSTEM_FONTS,
+	R5_PLATFORM_FOLDER_SYSTEM_NONPACKAGED_FONTS,
+	R5_PLATFORM_FOLDER_USER_FONTS,
+	R5_PLATFORM_FOLDER_USER_NONPACKAGED_FONTS,
 };
 
 // The folder's path, UTF-8, into p_buffer. False when the system does not

@@ -12,6 +12,7 @@
 #include "core/input/input_event.h"
 #include "core/io/image.h"
 #include "core/os/main_loop.h"
+#include "core/templates/local_vector.h"
 #include "core/os/os.h"
 #include "servers/display/accessibility_server.h"
 #include "servers/display/native_menu.h"
@@ -52,6 +53,16 @@ bool DisplayServerR5::has_feature(DisplayServerEnums::Feature p_feature) const {
 		case DisplayServerEnums::FEATURE_IME: {
 			return true;
 		} break;
+		case DisplayServerEnums::FEATURE_SUBWINDOWS: {
+#if defined(GLES3_ENABLED)
+			// Each BGLView has its own OpenGL context and Godot's
+			// Compatibility renderer wants one context for every window:
+			// with OpenGL, Godot draws its sub-windows inside the one window.
+			return !gl_enabled;
+#else
+			return true;
+#endif
+		} break;
 		default: {
 			return false;
 		}
@@ -70,13 +81,21 @@ void DisplayServerR5::_mouse_update_mode() {
 		return;
 	}
 	mouse_mode = wanted;
-	r5_platform::window_set_mouse_mode(main_window.window, r5_platform::MouseMode(wanted));
+	// Every window: a window grabs the pointer only while it is the active
+	// one (r5_window.cpp, apply_mouse_mode()).
+	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+		r5_platform::window_set_mouse_mode(E.value.window, r5_platform::MouseMode(wanted));
+	}
 	if (mouse_mode == DisplayServerEnums::MOUSE_MODE_CAPTURED) {
-		// The window keeps the pointer at the view's centre.
-		const Point2 centre = Point2(Math::floor((main_window.rect.size.width - 1) / 2.0), Math::floor((main_window.rect.size.height - 1) / 2.0));
-		last_mouse_pos = centre;
-		last_mouse_pos_valid = true;
-		Input::get_singleton()->set_mouse_position(centre);
+		const DisplayServerEnums::WindowID focused = _get_focused_window_or_popup();
+		if (windows.has(focused)) {
+			// The window keeps the pointer at the view's centre.
+			const WindowData &wd = windows[focused];
+			const Point2 centre = Point2(Math::floor((wd.rect.size.width - 1) / 2.0), Math::floor((wd.rect.size.height - 1) / 2.0));
+			last_mouse_pos = Point2(wd.rect.position) + centre;
+			last_mouse_pos_valid = true;
+			Input::get_singleton()->set_mouse_position(centre);
+		}
 	}
 }
 
@@ -125,7 +144,10 @@ void DisplayServerR5::warp_mouse(const Point2i &p_position) {
 		last_mouse_pos = p_position;
 		return;
 	}
-	r5_platform::window_warp_mouse(main_window.window, p_position.x, p_position.y);
+	const DisplayServerEnums::WindowID window = _get_focused_window_or_popup();
+	if (windows.has(window)) {
+		r5_platform::window_warp_mouse(windows[window].window, p_position.x, p_position.y);
+	}
 }
 
 Point2i DisplayServerR5::mouse_get_position() const {
@@ -144,7 +166,9 @@ BitField<MouseButtonMask> DisplayServerR5::mouse_get_button_state() const {
 void DisplayServerR5::cursor_set_shape(DisplayServerEnums::CursorShape p_shape) {
 	ERR_FAIL_INDEX(p_shape, DisplayServerEnums::CURSOR_MAX);
 	cursor_shape = p_shape;
-	r5_platform::window_set_cursor_shape(main_window.window, int(p_shape));
+	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+		r5_platform::window_set_cursor_shape(E.value.window, int(p_shape));
+	}
 }
 
 DisplayServerEnums::CursorShape DisplayServerR5::cursor_get_shape() const {
@@ -156,7 +180,9 @@ void DisplayServerR5::cursor_set_custom_image(const Ref<Resource> &p_cursor, Dis
 	CustomCursor &custom = custom_cursors[p_shape];
 	if (p_cursor.is_null()) {
 		custom = CustomCursor();
-		r5_platform::window_set_custom_cursor(main_window.window, int(p_shape), nullptr, 0, 0, 0, 0);
+		for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+			r5_platform::window_set_custom_cursor(E.value.window, int(p_shape), nullptr, 0, 0, 0, 0);
+		}
 		return;
 	}
 	if (custom.resource == p_cursor && custom.hotspot == p_hotspot) {
@@ -180,9 +206,38 @@ void DisplayServerR5::cursor_set_custom_image(const Ref<Resource> &p_cursor, Dis
 			pixel[3] = color.get_a8();
 		}
 	}
-	r5_platform::window_set_custom_cursor(main_window.window, int(p_shape), rgba.ptr(), width, height, int(p_hotspot.x), int(p_hotspot.y));
+	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+		r5_platform::window_set_custom_cursor(E.value.window, int(p_shape), rgba.ptr(), width, height, int(p_hotspot.x), int(p_hotspot.y));
+	}
 	custom.resource = p_cursor;
 	custom.hotspot = p_hotspot;
+}
+
+// Light or dark from the panel background, as Haiku's own programs decide
+// it (a dark panel colour: InterfaceDefs.h, ui_color()); the accent is the
+// control highlight. R5 themes set both (docs/design/THEMING.md in r5os).
+bool DisplayServerR5::is_dark_mode_supported() const {
+	return true;
+}
+
+bool DisplayServerR5::is_dark_mode() const {
+	return get_base_color().get_luminance() < 0.5;
+}
+
+Color DisplayServerR5::get_accent_color() const {
+	uint8_t panel[4], accent[4];
+	r5_platform::ui_colors(panel, accent);
+	return Color::from_rgba8(accent[0], accent[1], accent[2], 255);
+}
+
+Color DisplayServerR5::get_base_color() const {
+	uint8_t panel[4], accent[4];
+	r5_platform::ui_colors(panel, accent);
+	return Color::from_rgba8(panel[0], panel[1], panel[2], 255);
+}
+
+void DisplayServerR5::set_system_theme_change_callback(const Callable &p_callable) {
+	system_theme_changed = p_callable;
 }
 
 Point2i DisplayServerR5::ime_get_selection() const {
@@ -239,7 +294,9 @@ bool DisplayServerR5::clipboard_has() const {
 }
 
 void DisplayServerR5::window_set_ime_active(const bool p_active, DisplayServerEnums::WindowID p_window) {
-	r5_platform::window_set_ime_active(main_window.window, p_active);
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	r5_platform::window_set_ime_active(wd.window, p_active);
 	if (!p_active && (!ime_text.is_empty() || ime_selection != Vector2i())) {
 		ime_text = String();
 		ime_selection = Vector2i();
@@ -248,7 +305,9 @@ void DisplayServerR5::window_set_ime_active(const bool p_active, DisplayServerEn
 }
 
 void DisplayServerR5::window_set_ime_position(const Point2i &p_pos, DisplayServerEnums::WindowID p_window) {
-	r5_platform::window_set_ime_position(main_window.window, p_pos.x, p_pos.y);
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	r5_platform::window_set_ime_position(wd.window, p_pos.x, p_pos.y);
 }
 
 void DisplayServerR5::_set_modifiers(const Ref<InputEventWithModifiers> &p_event, uint32_t p_modifiers) const {
@@ -262,7 +321,7 @@ void DisplayServerR5::_set_modifiers(const Ref<InputEventWithModifiers> &p_event
 // _seat_state_get_key_event()): the physical key from where it sits, the
 // keycode from what it types without modifiers in the keymap (Haiku's
 // normal map), the label and the character from what it typed.
-void DisplayServerR5::_key_event(const r5_platform::WindowEvent &p_event) {
+void DisplayServerR5::_key_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event) {
 	const Key physical = KeyMappingR5::get_physical_key(p_event.key);
 	const String text = String::utf8(p_event.text.data(), p_event.text.size());
 	const char32_t typed = text.is_empty() ? 0 : text[0];
@@ -280,7 +339,7 @@ void DisplayServerR5::_key_event(const r5_platform::WindowEvent &p_event) {
 
 	Ref<InputEventKey> k;
 	k.instantiate();
-	k->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+	k->set_window_id(p_window);
 	_set_modifiers(k, p_event.modifiers);
 	k->set_pressed(p_event.flag);
 	k->set_echo(p_event.echo);
@@ -326,7 +385,7 @@ static BitField<MouseButtonMask> _button_mask(uint32_t p_buttons) {
 	return mask;
 }
 
-void DisplayServerR5::_mouse_button_event(const r5_platform::WindowEvent &p_event) {
+void DisplayServerR5::_mouse_button_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event) {
 	static const struct {
 		uint32_t bit;
 		MouseButton button;
@@ -345,7 +404,7 @@ void DisplayServerR5::_mouse_button_event(const r5_platform::WindowEvent &p_even
 		}
 		Ref<InputEventMouseButton> mb;
 		mb.instantiate();
-		mb->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+		mb->set_window_id(p_window);
 		_set_modifiers(mb, p_event.modifiers);
 		mb->set_button_index(entry.button);
 		mb->set_pressed((p_event.buttons & entry.bit) != 0);
@@ -358,24 +417,28 @@ void DisplayServerR5::_mouse_button_event(const r5_platform::WindowEvent &p_even
 	}
 }
 
-void DisplayServerR5::_mouse_motion_event(const r5_platform::WindowEvent &p_event) {
+void DisplayServerR5::_mouse_motion_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event) {
 	last_button_state = _button_mask(p_event.buttons);
 	const Point2 position(p_event.fx, p_event.fy);
 	Point2 relative;
 	if (mouse_mode == DisplayServerEnums::MOUSE_MODE_CAPTURED) {
 		relative = Point2(p_event.dx, p_event.dy);
-	} else {
+	}
+	// The window's place on the screen: a move from one window into
+	// another is not a jump.
+	const Point2 screen_position = position + Point2(windows.has(p_window) ? windows[p_window].rect.position : Point2i());
+	if (mouse_mode != DisplayServerEnums::MOUSE_MODE_CAPTURED) {
 		if (!last_mouse_pos_valid) {
-			last_mouse_pos = position;
+			last_mouse_pos = screen_position;
 			last_mouse_pos_valid = true;
 		}
-		relative = position - last_mouse_pos;
+		relative = screen_position - last_mouse_pos;
 	}
-	last_mouse_pos = position;
+	last_mouse_pos = screen_position;
 
 	Ref<InputEventMouseMotion> mm;
 	mm.instantiate();
-	mm->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+	mm->set_window_id(p_window);
 	_set_modifiers(mm, p_event.modifiers);
 	mm->set_button_mask(last_button_state);
 	// A pen's pressure; a mouse presses fully while its left button is down
@@ -396,7 +459,7 @@ void DisplayServerR5::_mouse_motion_event(const r5_platform::WindowEvent &p_even
 
 // Haiku's wheel deltas (positive y: down, positive x: right) as Godot's
 // wheel buttons, pressed and released, with how far as the factor.
-void DisplayServerR5::_mouse_wheel_event(const r5_platform::WindowEvent &p_event) {
+void DisplayServerR5::_mouse_wheel_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event) {
 	const Point2 position(p_event.fx, p_event.fy);
 	const struct {
 		float delta;
@@ -414,7 +477,7 @@ void DisplayServerR5::_mouse_wheel_event(const r5_platform::WindowEvent &p_event
 		for (int pressed = 1; pressed >= 0; pressed--) {
 			Ref<InputEventMouseButton> mb;
 			mb.instantiate();
-			mb->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+			mb->set_window_id(p_window);
 			_set_modifiers(mb, p_event.modifiers);
 			mb->set_button_index(button);
 			mb->set_factor(Math::abs(axis.delta));
@@ -433,11 +496,11 @@ void DisplayServerR5::_mouse_wheel_event(const r5_platform::WindowEvent &p_event
 
 // Confirmed input method text, typed character by character
 // (DisplayServerWayland, IMECommitEventMessage).
-void DisplayServerR5::_ime_commit(const String &p_text) {
+void DisplayServerR5::_ime_commit(DisplayServerEnums::WindowID p_window, const String &p_text) {
 	for (int i = 0; i < p_text.length(); i++) {
 		Ref<InputEventKey> k;
 		k.instantiate();
-		k->set_window_id(DisplayServerEnums::MAIN_WINDOW_ID);
+		k->set_window_id(p_window);
 		k->set_pressed(true);
 		k->set_echo(false);
 		k->set_keycode(Key::NONE);
@@ -453,38 +516,73 @@ void DisplayServerR5::_dispatch_input_events(const Ref<InputEvent> &p_event) {
 }
 
 void DisplayServerR5::_dispatch_input_event(const Ref<InputEvent> &p_event) {
-	if (main_window.input_event_callback.is_valid()) {
-		main_window.input_event_callback.call(p_event);
+	// As DisplayServerX11: keys go to the newest popup (popups never take
+	// the focus, so the keys come to the window under them).
+	{
+		List<DisplayServerEnums::WindowID>::Element *E = popup_list.back();
+		if (E && Object::cast_to<InputEventKey>(*p_event)) {
+			if (windows.has(E->get())) {
+				Callable callable = windows[E->get()].input_event_callback;
+				if (callable.is_valid()) {
+					callable.call(p_event);
+				}
+			}
+			return;
+		}
+	}
+
+	Ref<InputEventFromWindow> event_from_window = p_event;
+	if (event_from_window.is_valid() && event_from_window->get_window_id() != DisplayServerEnums::INVALID_WINDOW_ID) {
+		if (windows.has(event_from_window->get_window_id())) {
+			Callable callable = windows[event_from_window->get_window_id()].input_event_callback;
+			if (callable.is_valid()) {
+				callable.call(p_event);
+			}
+		}
+	} else {
+		// Every window; a callback may close a window, so copy them first.
+		Vector<Callable> callbacks;
+		for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+			if (E.value.input_event_callback.is_valid()) {
+				callbacks.push_back(E.value.input_event_callback);
+			}
+		}
+		for (const Callable &callback : callbacks) {
+			callback.call(p_event);
+		}
 	}
 }
 
-void DisplayServerR5::_send_window_event(DisplayServerEnums::WindowEvent p_event) {
-	if (main_window.window_event_callback.is_valid()) {
+void DisplayServerR5::_send_window_event(const WindowData &p_wd, DisplayServerEnums::WindowEvent p_event) {
+	if (p_wd.window_event_callback.is_valid()) {
 		Variant event = int(p_event);
-		main_window.window_event_callback.call(event);
+		p_wd.window_event_callback.call(event);
 	}
 }
 
-void DisplayServerR5::_update_window_rect(const Rect2i &p_rect) {
-	if (main_window.rect == p_rect) {
+void DisplayServerR5::_update_window_rect(DisplayServerEnums::WindowID p_window, const Rect2i &p_rect) {
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	if (wd.rect == p_rect) {
 		return;
 	}
-	const bool resized = main_window.rect.size != p_rect.size;
-	main_window.rect = p_rect;
+	const bool resized = wd.rect.size != p_rect.size;
+	wd.rect = p_rect;
 
 #if defined(RD_ENABLED)
 	if (resized && rendering_context) {
-		rendering_context->window_set_size(DisplayServerEnums::MAIN_WINDOW_ID, p_rect.size.width, p_rect.size.height);
+		rendering_context->window_set_size(p_window, p_rect.size.width, p_rect.size.height);
 	}
 #endif
 
-	if (main_window.rect_changed_callback.is_valid()) {
-		main_window.rect_changed_callback.call(main_window.rect);
+	if (wd.rect_changed_callback.is_valid()) {
+		wd.rect_changed_callback.call(wd.rect);
 	}
 }
 
-void DisplayServerR5::_apply_size_limits() {
-	r5_platform::window_set_size_limits(main_window.window, main_window.min_size.width, main_window.min_size.height, main_window.max_size.width, main_window.max_size.height);
+void DisplayServerR5::_apply_size_limits(DisplayServerEnums::WindowID p_window) {
+	const WindowData &wd = windows[p_window];
+	r5_platform::window_set_size_limits(wd.window, wd.min_size.width, wd.min_size.height, wd.max_size.width, wd.max_size.height);
 }
 
 int DisplayServerR5::get_screen_count() const {
@@ -532,122 +630,482 @@ float DisplayServerR5::screen_get_refresh_rate(int p_screen) const {
 
 Vector<DisplayServerEnums::WindowID> DisplayServerR5::get_window_list() const {
 	Vector<DisplayServerEnums::WindowID> list;
-	list.push_back(DisplayServerEnums::MAIN_WINDOW_ID);
+	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+		list.push_back(E.key);
+	}
 	return list;
 }
 
 DisplayServerEnums::WindowID DisplayServerR5::get_window_at_screen_position(const Point2i &p_position) const {
-	return main_window.rect.has_point(p_position) ? DisplayServerEnums::MAIN_WINDOW_ID : DisplayServerEnums::INVALID_WINDOW_ID;
+	// Popups float over the rest: newest first, then the other windows.
+	for (const List<DisplayServerEnums::WindowID>::Element *E = popup_list.back(); E; E = E->prev()) {
+		if (windows.has(E->get()) && windows[E->get()].rect.has_point(p_position)) {
+			return E->get();
+		}
+	}
+	DisplayServerEnums::WindowID found = DisplayServerEnums::INVALID_WINDOW_ID;
+	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+		if (E.value.visible && E.value.rect.has_point(p_position)) {
+			// The focused window is in front of the others.
+			if (E.value.focused) {
+				return E.key;
+			}
+			if (found == DisplayServerEnums::INVALID_WINDOW_ID) {
+				found = E.key;
+			}
+		}
+	}
+	return found;
 }
 
 void DisplayServerR5::window_attach_instance_id(ObjectID p_instance, DisplayServerEnums::WindowID p_window) {
-	main_window.instance_id = p_instance;
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	wd.instance_id = p_instance;
 }
 
 ObjectID DisplayServerR5::window_get_attached_instance_id(DisplayServerEnums::WindowID p_window) const {
-	return main_window.instance_id;
+	ERR_FAIL_COND_V(!windows.has(p_window), ObjectID());
+	const WindowData &wd = windows[p_window];
+	return wd.instance_id;
 }
 
 void DisplayServerR5::window_set_rect_changed_callback(const Callable &p_callable, DisplayServerEnums::WindowID p_window) {
-	main_window.rect_changed_callback = p_callable;
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	wd.rect_changed_callback = p_callable;
 }
 
 void DisplayServerR5::window_set_window_event_callback(const Callable &p_callable, DisplayServerEnums::WindowID p_window) {
-	main_window.window_event_callback = p_callable;
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	wd.window_event_callback = p_callable;
 }
 
 void DisplayServerR5::window_set_input_event_callback(const Callable &p_callable, DisplayServerEnums::WindowID p_window) {
-	main_window.input_event_callback = p_callable;
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	wd.input_event_callback = p_callable;
 }
 
 void DisplayServerR5::window_set_input_text_callback(const Callable &p_callable, DisplayServerEnums::WindowID p_window) {
-	main_window.input_text_callback = p_callable;
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	wd.input_text_callback = p_callable;
 }
 
 void DisplayServerR5::window_set_drop_files_callback(const Callable &p_callable, DisplayServerEnums::WindowID p_window) {
-	main_window.drop_files_callback = p_callable;
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	wd.drop_files_callback = p_callable;
 }
 
 void DisplayServerR5::window_set_title(const String &p_title, DisplayServerEnums::WindowID p_window) {
-	main_window.title = p_title;
-	r5_platform::window_set_title(main_window.window, p_title.utf8().get_data());
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	wd.title = p_title;
+	r5_platform::window_set_title(wd.window, p_title.utf8().get_data());
 }
 
 int DisplayServerR5::window_get_current_screen(DisplayServerEnums::WindowID p_window) const {
-	return r5_platform::window_screen(main_window.window);
+	ERR_FAIL_COND_V(!windows.has(p_window), 0);
+	const WindowData &wd = windows[p_window];
+	return r5_platform::window_screen(wd.window);
 }
 
 void DisplayServerR5::window_set_current_screen(int p_screen, DisplayServerEnums::WindowID p_window) {
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
 	p_screen = _get_screen_index(p_screen);
 	int32_t x, y, width, height;
 	ERR_FAIL_COND(!r5_platform::screen_frame(p_screen, x, y, width, height));
 	if (window_get_current_screen(p_window) == p_screen) {
 		return;
 	}
-	if (main_window.mode == DisplayServerEnums::WINDOW_MODE_FULLSCREEN || main_window.mode == DisplayServerEnums::WINDOW_MODE_EXCLUSIVE_FULLSCREEN) {
+	if (wd.mode == DisplayServerEnums::WINDOW_MODE_FULLSCREEN || wd.mode == DisplayServerEnums::WINDOW_MODE_EXCLUSIVE_FULLSCREEN) {
 		// Leave the screen and fill the new one.
-		r5_platform::window_set_fullscreen(main_window.window, false);
-		r5_platform::window_move_to(main_window.window, x, y);
-		r5_platform::window_set_fullscreen(main_window.window, true);
+		r5_platform::window_set_fullscreen(wd.window, false);
+		r5_platform::window_move_to(wd.window, x, y);
+		r5_platform::window_set_fullscreen(wd.window, true);
 		return;
 	}
 	// Keep the window's place relative to the screen, as other platforms do.
-	Point2i offset = main_window.rect.position - screen_get_position(window_get_current_screen(p_window));
-	r5_platform::window_move_to(main_window.window, x + offset.x, y + offset.y);
+	Point2i offset = wd.rect.position - screen_get_position(window_get_current_screen(p_window));
+	r5_platform::window_move_to(wd.window, x + offset.x, y + offset.y);
 }
 
 Point2i DisplayServerR5::window_get_position(DisplayServerEnums::WindowID p_window) const {
-	return main_window.rect.position;
+	ERR_FAIL_COND_V(!windows.has(p_window), Point2i());
+	const WindowData &wd = windows[p_window];
+	return wd.rect.position;
 }
 
 Point2i DisplayServerR5::window_get_position_with_decorations(DisplayServerEnums::WindowID p_window) const {
+	ERR_FAIL_COND_V(!windows.has(p_window), Point2i());
+	const WindowData &wd = windows[p_window];
 	int32_t x, y, width, height;
-	r5_platform::window_get_decorator_frame(main_window.window, x, y, width, height);
+	r5_platform::window_get_decorator_frame(wd.window, x, y, width, height);
 	return Point2i(x, y);
 }
 
 void DisplayServerR5::window_set_position(const Point2i &p_position, DisplayServerEnums::WindowID p_window) {
-	r5_platform::window_move_to(main_window.window, p_position.x, p_position.y);
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	r5_platform::window_move_to(wd.window, p_position.x, p_position.y);
 }
 
 void DisplayServerR5::window_set_transient(DisplayServerEnums::WindowID p_window, DisplayServerEnums::WindowID p_parent) {
-	// One window only: Godot draws its sub-windows inside it.
+	ERR_FAIL_COND(p_window == p_parent);
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	const DisplayServerEnums::WindowID prev_parent = wd.transient_parent;
+	ERR_FAIL_COND(prev_parent == p_parent);
+	ERR_FAIL_COND_MSG(wd.on_top, "Windows with the 'on top' can't become transient.");
+
+	if (p_parent == DisplayServerEnums::INVALID_WINDOW_ID) {
+		ERR_FAIL_COND(!windows.has(prev_parent));
+		wd.transient_parent = DisplayServerEnums::INVALID_WINDOW_ID;
+		windows[prev_parent].transient_children.erase(p_window);
+		// Back to the parent, as on X11, so closing a sub-menu or a dialog
+		// does not leave the program without an active window.
+		if (!wd.no_focus && !wd.is_popup && wd.focused && windows[prev_parent].visible) {
+			r5_platform::window_activate(windows[prev_parent].window);
+		}
+	} else {
+		ERR_FAIL_COND(!windows.has(p_parent));
+		ERR_FAIL_COND_MSG(prev_parent != DisplayServerEnums::INVALID_WINDOW_ID, "Window already has a transient parent");
+		wd.transient_parent = p_parent;
+		windows[p_parent].transient_children.insert(p_window);
+	}
+	_apply_feel(p_window);
+}
+
+// A transient window floats over its parent, an exclusive one is modal to
+// it: Haiku's subset feels, with the nearest ancestors that have the normal
+// feel as the subset (only those can be in one). A window that is on top
+// floats over everything.
+void DisplayServerR5::_apply_feel(DisplayServerEnums::WindowID p_window) {
+	WindowData &wd = windows[p_window];
+	r5_platform::WindowFeel feel = r5_platform::WINDOW_FEEL_NORMAL;
+	LocalVector<r5_platform::Window *> subset;
+	if (wd.transient_parent != DisplayServerEnums::INVALID_WINDOW_ID) {
+		feel = (wd.exclusive && !wd.is_popup) ? r5_platform::WINDOW_FEEL_MODAL : r5_platform::WINDOW_FEEL_FLOATING;
+		DisplayServerEnums::WindowID ancestor = wd.transient_parent;
+		while (ancestor != DisplayServerEnums::INVALID_WINDOW_ID && windows.has(ancestor)) {
+			const WindowData &ad = windows[ancestor];
+			if (ad.transient_parent == DisplayServerEnums::INVALID_WINDOW_ID && !ad.on_top) {
+				subset.push_back(ad.window);
+				break;
+			}
+			ancestor = ad.transient_parent;
+		}
+	} else if (wd.on_top) {
+		feel = r5_platform::WINDOW_FEEL_ON_TOP;
+	}
+	r5_platform::window_set_feel(wd.window, feel, subset.ptr(), subset.size());
+	// The feel of the children follows (their subset may have changed).
+	for (const DisplayServerEnums::WindowID child : wd.transient_children) {
+		if (windows.has(child)) {
+			_apply_feel(child);
+		}
+	}
+}
+
+void DisplayServerR5::window_set_exclusive(DisplayServerEnums::WindowID p_window, bool p_exclusive) {
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	if (wd.exclusive == p_exclusive) {
+		return;
+	}
+	wd.exclusive = p_exclusive;
+	_apply_feel(p_window);
+}
+
+DisplayServerEnums::WindowID DisplayServerR5::window_get_active_popup() const {
+	const List<DisplayServerEnums::WindowID>::Element *E = popup_list.back();
+	return E ? E->get() : DisplayServerEnums::INVALID_WINDOW_ID;
+}
+
+void DisplayServerR5::window_set_popup_safe_rect(DisplayServerEnums::WindowID p_window, const Rect2i &p_rect) {
+	ERR_FAIL_COND(!windows.has(p_window));
+	windows[p_window].parent_safe_rect = p_rect;
+}
+
+Rect2i DisplayServerR5::window_get_popup_safe_rect(DisplayServerEnums::WindowID p_window) const {
+	ERR_FAIL_COND_V(!windows.has(p_window), Rect2i());
+	return windows[p_window].parent_safe_rect;
+}
+
+DisplayServerEnums::WindowID DisplayServerR5::_get_focused_window_or_popup() const {
+	const List<DisplayServerEnums::WindowID>::Element *E = popup_list.back();
+	if (E) {
+		return E->get();
+	}
+	return last_focused_window;
+}
+
+// DisplayServerX11::popup_open(): a new popup closes the popups that are
+// not its ancestors.
+void DisplayServerR5::popup_open(DisplayServerEnums::WindowID p_window) {
+	bool has_popup_ancestor = false;
+	DisplayServerEnums::WindowID transient_root = p_window;
+	while (true) {
+		const DisplayServerEnums::WindowID parent = windows[transient_root].transient_parent;
+		if (parent == DisplayServerEnums::INVALID_WINDOW_ID) {
+			break;
+		}
+		transient_root = parent;
+		if (windows[parent].is_popup) {
+			has_popup_ancestor = true;
+			break;
+		}
+	}
+
+	// Tooltips and the like do not block input to their parent.
+	const bool ignores_input = window_get_flag(DisplayServerEnums::WINDOW_FLAG_NO_FOCUS, p_window) && window_get_flag(DisplayServerEnums::WINDOW_FLAG_MOUSE_PASSTHROUGH, p_window);
+
+	WindowData &wd = windows[p_window];
+	if (wd.is_popup || (has_popup_ancestor && !ignores_input)) {
+		List<DisplayServerEnums::WindowID>::Element *C = nullptr;
+		List<DisplayServerEnums::WindowID>::Element *E = popup_list.back();
+		while (E) {
+			if (wd.transient_parent != E->get() || wd.transient_parent == DisplayServerEnums::INVALID_WINDOW_ID) {
+				C = E;
+				E = E->prev();
+			} else {
+				break;
+			}
+		}
+		if (C) {
+			_send_window_event(windows[C->get()], DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
+		}
+		time_since_popup = OS::get_singleton()->get_ticks_msec();
+		popup_list.push_back(p_window);
+	}
+}
+
+void DisplayServerR5::popup_close(DisplayServerEnums::WindowID p_window) {
+	List<DisplayServerEnums::WindowID>::Element *E = popup_list.find(p_window);
+	while (E) {
+		List<DisplayServerEnums::WindowID>::Element *F = E->next();
+		const DisplayServerEnums::WindowID id = E->get();
+		popup_list.erase(E);
+		if (id != p_window && windows.has(id)) {
+			_send_window_event(windows[id], DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
+		}
+		E = F;
+	}
+}
+
+// DisplayServerX11::mouse_process_popups(): a button pressed outside the
+// popups (and outside the place of the parent that opened them) closes
+// them, also a press in another program's window. Haiku's get_mouse()
+// gives the pointer anywhere on the screen.
+bool DisplayServerR5::mouse_process_popups() {
+	if (popup_list.is_empty()) {
+		return false;
+	}
+	if (OS::get_singleton()->get_ticks_msec() - time_since_popup < 250) {
+		return false;
+	}
+	float x, y;
+	uint32_t buttons;
+	if (!r5_platform::mouse_screen_position(x, y, buttons)) {
+		return false;
+	}
+	bool closed = false;
+	if (buttons != last_mouse_monitor_buttons && buttons != 0) {
+		const Point2i position(int(Math::floor(x)), int(Math::floor(y)));
+		List<DisplayServerEnums::WindowID>::Element *C = nullptr;
+		List<DisplayServerEnums::WindowID>::Element *E = popup_list.back();
+		while (E) {
+			const Rect2i window_rect(window_get_position_with_decorations(E->get()), window_get_size_with_decorations(E->get()));
+			const Rect2i safe_rect = window_get_popup_safe_rect(E->get());
+			if (window_rect.has_point(position) || (safe_rect != Rect2i() && safe_rect.has_point(position))) {
+				break;
+			}
+			C = E;
+			E = E->prev();
+		}
+		if (C) {
+			_send_window_event(windows[C->get()], DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
+			closed = true;
+		}
+	}
+	last_mouse_monitor_buttons = buttons;
+	return closed;
+}
+
+DisplayServerEnums::WindowID DisplayServerR5::_create_window(DisplayServerEnums::WindowMode p_mode, DisplayServerEnums::VSyncMode p_vsync_mode, uint32_t p_flags, const Rect2i &p_rect, Error &r_error) {
+	r_error = ERR_CANT_CREATE;
+	const DisplayServerEnums::WindowID id = window_id_counter++;
+	WindowData &wd = windows[id];
+	wd.title = "Godot";
+	wd.window = r5_platform::window_create(wd.title.utf8().get_data(), p_rect.position.x, p_rect.position.y, p_rect.size.width, p_rect.size.height);
+	wd.rect = p_rect;
+	r5_platform::window_set_mouse_mode(wd.window, r5_platform::MouseMode(mouse_mode));
+	r5_platform::window_set_cursor_shape(wd.window, int(cursor_shape));
+
+	// Popups and the like before the window is shown (window_set_flag()
+	// refuses WINDOW_FLAG_POPUP on a visible window, as on X11).
+	for (int i = 0; i < DisplayServerEnums::WINDOW_FLAG_MAX; i++) {
+		if (p_flags & (1u << i)) {
+			window_set_flag(DisplayServerEnums::WindowFlags(i), true, id);
+		}
+	}
+
+#if defined(RD_ENABLED)
+	if (rendering_context) {
+		union {
+#ifdef VULKAN_ENABLED
+			RenderingContextDriverVulkanR5::WindowPlatformData vulkan;
+#endif
+		} wpd;
+#ifdef VULKAN_ENABLED
+		if (rendering_driver == "vulkan") {
+			wpd.vulkan.view = r5_platform::window_view(wd.window);
+		}
+#endif
+		if (rendering_context->window_create(id, &wpd) != OK) {
+			r5_platform::window_destroy(wd.window);
+			windows.erase(id);
+			ERR_FAIL_V_MSG(DisplayServerEnums::INVALID_WINDOW_ID, vformat("Can't create a %s window.", rendering_driver));
+		}
+		rendering_context->window_set_size(id, p_rect.size.width, p_rect.size.height);
+		rendering_context->window_set_vsync_mode(id, p_vsync_mode);
+	}
+#endif
+
+	if (!AccessibilityServer::get_singleton()->window_create(id, nullptr)) {
+		if (OS::get_singleton()->is_stdout_verbose()) {
+			ERR_PRINT("Can't create an accessibility adapter for window, accessibility support disabled!");
+		}
+	}
+
+	r_error = OK;
+	return id;
+}
+
+DisplayServerEnums::WindowID DisplayServerR5::create_sub_window(DisplayServerEnums::WindowMode p_mode, DisplayServerEnums::VSyncMode p_vsync_mode, uint32_t p_flags, const Rect2i &p_rect, bool p_exclusive, DisplayServerEnums::WindowID p_transient_parent) {
+	ERR_FAIL_COND_V_MSG(!has_feature(DisplayServerEnums::FEATURE_SUBWINDOWS), DisplayServerEnums::INVALID_WINDOW_ID, "Sub-windows need Vulkan on R5.");
+	Error error;
+	const DisplayServerEnums::WindowID id = _create_window(p_mode, p_vsync_mode, p_flags, p_rect, error);
+	ERR_FAIL_COND_V(error != OK, DisplayServerEnums::INVALID_WINDOW_ID);
+#if defined(RD_ENABLED)
+	if (rendering_device) {
+		rendering_device->screen_create(id);
+	}
+#endif
+	windows[id].exclusive = p_exclusive;
+	if (p_transient_parent != DisplayServerEnums::INVALID_WINDOW_ID) {
+		window_set_transient(id, p_transient_parent);
+	} else if (p_exclusive) {
+		_apply_feel(id);
+	}
+	// The mode once it is shown (show_window()): Haiku minimises and zooms
+	// a window that is on the screen.
+	windows[id].mode = p_mode;
+	return id;
+}
+
+void DisplayServerR5::show_window(DisplayServerEnums::WindowID p_id) {
+	ERR_FAIL_COND(!windows.has(p_id));
+	popup_open(p_id);
+	WindowData &wd = windows[p_id];
+	r5_platform::window_show(wd.window);
+	wd.visible = r5_platform::window_is_visible(wd.window);
+	// Apply the mode Godot asked for before the window was shown.
+	const DisplayServerEnums::WindowMode mode = wd.mode;
+	wd.mode = DisplayServerEnums::WINDOW_MODE_WINDOWED;
+	if (mode != DisplayServerEnums::WINDOW_MODE_WINDOWED) {
+		window_set_mode(mode, p_id);
+	}
+	if (!wd.no_focus && !wd.is_popup) {
+		r5_platform::window_activate(wd.window);
+	}
+}
+
+void DisplayServerR5::delete_sub_window(DisplayServerEnums::WindowID p_id) {
+	ERR_FAIL_COND(!windows.has(p_id));
+	ERR_FAIL_COND_MSG(p_id == DisplayServerEnums::MAIN_WINDOW_ID, "Main window can't be deleted");
+
+	popup_close(p_id);
+
+	WindowData &wd = windows[p_id];
+	while (wd.transient_children.size()) {
+		window_set_transient(*wd.transient_children.begin(), DisplayServerEnums::INVALID_WINDOW_ID);
+	}
+	if (wd.transient_parent != DisplayServerEnums::INVALID_WINDOW_ID) {
+		window_set_transient(p_id, DisplayServerEnums::INVALID_WINDOW_ID);
+	}
+
+	// Vulkan lets go of the BView before the BWindow closes.
+#if defined(RD_ENABLED)
+	if (rendering_device) {
+		rendering_device->screen_free(p_id);
+	}
+	if (rendering_context) {
+		rendering_context->window_destroy(p_id);
+	}
+#endif
+	AccessibilityServer::get_singleton()->window_destroy(p_id);
+	r5_platform::window_destroy(wd.window);
+	if (last_focused_window == p_id) {
+		last_focused_window = DisplayServerEnums::MAIN_WINDOW_ID;
+	}
+	windows.erase(p_id);
 }
 
 void DisplayServerR5::window_set_max_size(const Size2i p_size, DisplayServerEnums::WindowID p_window) {
-	main_window.max_size = p_size;
-	_apply_size_limits();
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	wd.max_size = p_size;
+	_apply_size_limits(p_window);
 }
 
 Size2i DisplayServerR5::window_get_max_size(DisplayServerEnums::WindowID p_window) const {
-	return main_window.max_size;
+	ERR_FAIL_COND_V(!windows.has(p_window), Size2i());
+	const WindowData &wd = windows[p_window];
+	return wd.max_size;
 }
 
 void DisplayServerR5::window_set_min_size(const Size2i p_size, DisplayServerEnums::WindowID p_window) {
-	main_window.min_size = p_size;
-	_apply_size_limits();
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	wd.min_size = p_size;
+	_apply_size_limits(p_window);
 }
 
 Size2i DisplayServerR5::window_get_min_size(DisplayServerEnums::WindowID p_window) const {
-	return main_window.min_size;
+	ERR_FAIL_COND_V(!windows.has(p_window), Size2i());
+	const WindowData &wd = windows[p_window];
+	return wd.min_size;
 }
 
 void DisplayServerR5::window_set_size(const Size2i p_size, DisplayServerEnums::WindowID p_window) {
-	r5_platform::window_resize_to(main_window.window, p_size.width, p_size.height);
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	r5_platform::window_resize_to(wd.window, p_size.width, p_size.height);
 }
 
 Size2i DisplayServerR5::window_get_size(DisplayServerEnums::WindowID p_window) const {
-	return main_window.rect.size;
+	ERR_FAIL_COND_V(!windows.has(p_window), Size2i());
+	const WindowData &wd = windows[p_window];
+	return wd.rect.size;
 }
 
 Size2i DisplayServerR5::window_get_size_with_decorations(DisplayServerEnums::WindowID p_window) const {
+	ERR_FAIL_COND_V(!windows.has(p_window), Size2i());
+	const WindowData &wd = windows[p_window];
 	int32_t x, y, width, height;
-	r5_platform::window_get_decorator_frame(main_window.window, x, y, width, height);
+	r5_platform::window_get_decorator_frame(wd.window, x, y, width, height);
 	return Size2i(width, height);
 }
 
 void DisplayServerR5::window_set_mode(DisplayServerEnums::WindowMode p_mode, DisplayServerEnums::WindowID p_window) {
-	r5_platform::Window *window = main_window.window;
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	r5_platform::Window *window = wd.window;
 	const DisplayServerEnums::WindowMode old_mode = window_get_mode(p_window);
 	if (old_mode == p_mode) {
 		return;
@@ -664,7 +1122,7 @@ void DisplayServerR5::window_set_mode(DisplayServerEnums::WindowMode p_mode, Dis
 		} break;
 		case DisplayServerEnums::WINDOW_MODE_MINIMIZED: {
 			r5_platform::window_minimize(window, false);
-			main_window.minimized = r5_platform::window_is_minimized(window);
+			wd.minimized = r5_platform::window_is_minimized(window);
 		} break;
 		default: {
 		} break;
@@ -684,38 +1142,48 @@ void DisplayServerR5::window_set_mode(DisplayServerEnums::WindowMode p_mode, Dis
 			// BWindow::Minimize() takes effect at once; the event that
 			// follows says the same.
 			r5_platform::window_minimize(window, true);
-			main_window.minimized = r5_platform::window_is_minimized(window);
+			wd.minimized = r5_platform::window_is_minimized(window);
 		} break;
 		default: {
 		} break;
 	}
-	main_window.mode = p_mode;
+	wd.mode = p_mode;
 }
 
 DisplayServerEnums::WindowMode DisplayServerR5::window_get_mode(DisplayServerEnums::WindowID p_window) const {
-	if (main_window.minimized) {
+	ERR_FAIL_COND_V(!windows.has(p_window), DisplayServerEnums::WINDOW_MODE_WINDOWED);
+	const WindowData &wd = windows[p_window];
+	if (wd.minimized) {
 		return DisplayServerEnums::WINDOW_MODE_MINIMIZED;
 	}
-	if (main_window.mode == DisplayServerEnums::WINDOW_MODE_FULLSCREEN || main_window.mode == DisplayServerEnums::WINDOW_MODE_EXCLUSIVE_FULLSCREEN) {
-		return main_window.mode;
+	if (wd.mode == DisplayServerEnums::WINDOW_MODE_FULLSCREEN || wd.mode == DisplayServerEnums::WINDOW_MODE_EXCLUSIVE_FULLSCREEN) {
+		return wd.mode;
 	}
-	if (r5_platform::window_is_zoomed(main_window.window)) {
+	if (r5_platform::window_is_zoomed(wd.window)) {
 		return DisplayServerEnums::WINDOW_MODE_MAXIMIZED;
 	}
 	return DisplayServerEnums::WINDOW_MODE_WINDOWED;
 }
 
 bool DisplayServerR5::window_is_maximize_allowed(DisplayServerEnums::WindowID p_window) const {
-	return !(main_window.flags & (DisplayServerEnums::WINDOW_FLAG_RESIZE_DISABLED_BIT | DisplayServerEnums::WINDOW_FLAG_MAXIMIZE_DISABLED_BIT));
+	ERR_FAIL_COND_V(!windows.has(p_window), false);
+	const WindowData &wd = windows[p_window];
+	return !(wd.flags & (DisplayServerEnums::WINDOW_FLAG_RESIZE_DISABLED_BIT | DisplayServerEnums::WINDOW_FLAG_MAXIMIZE_DISABLED_BIT));
 }
 
 void DisplayServerR5::window_set_flag(DisplayServerEnums::WindowFlags p_flag, bool p_enabled, DisplayServerEnums::WindowID p_window) {
-	r5_platform::Window *window = main_window.window;
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	r5_platform::Window *window = wd.window;
+	if (p_flag == DisplayServerEnums::WINDOW_FLAG_POPUP) {
+		ERR_FAIL_COND_MSG(p_window == DisplayServerEnums::MAIN_WINDOW_ID, "Main window can't be popup.");
+		ERR_FAIL_COND_MSG(wd.visible && p_enabled, "Popup flag can't changed while window is opened.");
+	}
 	const uint32_t bit = 1u << p_flag;
 	if (p_enabled) {
-		main_window.flags |= bit;
+		wd.flags |= bit;
 	} else {
-		main_window.flags &= ~bit;
+		wd.flags &= ~bit;
 	}
 
 	switch (p_flag) {
@@ -733,17 +1201,32 @@ void DisplayServerR5::window_set_flag(DisplayServerEnums::WindowFlags p_flag, bo
 			r5_platform::window_set_borderless(window, p_enabled);
 		} break;
 		case DisplayServerEnums::WINDOW_FLAG_ALWAYS_ON_TOP: {
-			r5_platform::window_set_always_on_top(window, p_enabled);
+			ERR_FAIL_COND_MSG(wd.transient_parent != DisplayServerEnums::INVALID_WINDOW_ID && p_enabled, "Transient windows can't become on top.");
+			wd.on_top = p_enabled;
+			_apply_feel(p_window);
+		} break;
+		case DisplayServerEnums::WINDOW_FLAG_NO_FOCUS: {
+			wd.no_focus = p_enabled;
+			r5_platform::window_set_no_focus(window, p_enabled || wd.is_popup);
+		} break;
+		case DisplayServerEnums::WINDOW_FLAG_POPUP: {
+			// A menu, a tooltip, the completion list: no border, never the
+			// active window, over its parent (_apply_feel()).
+			wd.is_popup = p_enabled;
+			r5_platform::window_set_no_focus(window, p_enabled || wd.no_focus);
+			_apply_feel(p_window);
 		} break;
 		default: {
-			// Transparency, passthrough, popups and the rest have no BWindow
+			// Transparency, passthrough and the rest have no BWindow
 			// counterpart yet; the flag is only remembered.
 		} break;
 	}
 }
 
 bool DisplayServerR5::window_get_flag(DisplayServerEnums::WindowFlags p_flag, DisplayServerEnums::WindowID p_window) const {
-	return (main_window.flags & (1u << p_flag)) != 0;
+	ERR_FAIL_COND_V(!windows.has(p_window), false);
+	const WindowData &wd = windows[p_window];
+	return (wd.flags & (1u << p_flag)) != 0;
 }
 
 void DisplayServerR5::window_request_attention(DisplayServerEnums::WindowID p_window) {
@@ -751,21 +1234,32 @@ void DisplayServerR5::window_request_attention(DisplayServerEnums::WindowID p_wi
 }
 
 void DisplayServerR5::window_move_to_foreground(DisplayServerEnums::WindowID p_window) {
-	r5_platform::window_activate(main_window.window);
+	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	r5_platform::window_activate(wd.window);
 }
 
 bool DisplayServerR5::window_is_focused(DisplayServerEnums::WindowID p_window) const {
-	return main_window.focused;
+	ERR_FAIL_COND_V(!windows.has(p_window), false);
+	const WindowData &wd = windows[p_window];
+	return wd.focused;
 }
 
 bool DisplayServerR5::window_can_draw(DisplayServerEnums::WindowID p_window) const {
+	ERR_FAIL_COND_V(!windows.has(p_window), false);
+	const WindowData &wd = windows[p_window];
 	// Not while minimised or on another workspace: there is nothing to show,
 	// and the swapchain would wait.
-	return main_window.visible;
+	return wd.visible;
 }
 
 bool DisplayServerR5::can_any_window_draw() const {
-	return main_window.visible;
+	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+		if (E.value.visible) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void DisplayServerR5::window_set_vsync_mode(DisplayServerEnums::VSyncMode p_vsync_mode, DisplayServerEnums::WindowID p_window) {
@@ -796,10 +1290,10 @@ DisplayServerEnums::VSyncMode DisplayServerR5::window_get_vsync_mode(DisplayServ
 }
 
 int64_t DisplayServerR5::window_get_native_handle(DisplayServerEnums::HandleType p_handle_type, DisplayServerEnums::WindowID p_window) const {
-	ERR_FAIL_COND_V(p_window != DisplayServerEnums::MAIN_WINDOW_ID, 0);
+	ERR_FAIL_COND_V(!windows.has(p_window), 0);
 	switch (p_handle_type) {
 		case DisplayServerEnums::WINDOW_VIEW: {
-			return reinterpret_cast<int64_t>(r5_platform::window_view(main_window.window)); // BView*
+			return reinterpret_cast<int64_t>(r5_platform::window_view(windows[p_window].window)); // BView*
 		}
 		default: {
 			return 0;
@@ -817,46 +1311,69 @@ void DisplayServerR5::process_events() {
 			continue;
 		}
 		app_focused = app_active;
+		if (!app_focused && !popup_list.is_empty() && windows.has(popup_list.front()->get())) {
+			// Another program took over: the popups close, as a click
+			// outside them would close them.
+			_send_window_event(windows[popup_list.front()->get()], DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
+		}
 		if (OS::get_singleton()->get_main_loop()) {
 			OS::get_singleton()->get_main_loop()->notification(app_focused ? MainLoop::NOTIFICATION_APPLICATION_FOCUS_IN : MainLoop::NOTIFICATION_APPLICATION_FOCUS_OUT);
 		}
 	}
 
+	if (r5_platform::app_pop_colors_changed() && system_theme_changed.is_valid()) {
+		system_theme_changed.call();
+	}
+
+	mouse_process_popups();
+
+	// A callback may open or close windows: go by a copy of the list.
+	const Vector<DisplayServerEnums::WindowID> ids = get_window_list();
+	for (const DisplayServerEnums::WindowID id : ids) {
+		_process_window_events(id);
+	}
+
+	Input::get_singleton()->flush_buffered_events();
+}
+
+void DisplayServerR5::_process_window_events(DisplayServerEnums::WindowID p_window) {
 	r5_platform::WindowEvent event;
-	while (r5_platform::window_pop_event(main_window.window, event)) {
+	while (windows.has(p_window) && r5_platform::window_pop_event(windows[p_window].window, event)) {
+		WindowData &wd = windows[p_window];
 		switch (event.type) {
 			case r5_platform::WINDOW_EVENT_RECT: {
-				_update_window_rect(Rect2i(event.x, event.y, event.width, event.height));
+				_update_window_rect(p_window, Rect2i(event.x, event.y, event.width, event.height));
 			} break;
 			case r5_platform::WINDOW_EVENT_FOCUS_IN: {
-				main_window.focused = true;
-				_send_window_event(DisplayServerEnums::WINDOW_EVENT_FOCUS_IN);
+				wd.focused = true;
+				last_focused_window = p_window;
+				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_FOCUS_IN);
 			} break;
 			case r5_platform::WINDOW_EVENT_FOCUS_OUT: {
-				main_window.focused = false;
+				wd.focused = false;
 				// Keys and buttons held when another window took over
 				// would never be let go (DisplayServerX11, FocusOut).
 				Input::get_singleton()->release_pressed_events();
 				last_button_state = MouseButtonMask::NONE;
-				_send_window_event(DisplayServerEnums::WINDOW_EVENT_FOCUS_OUT);
+				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_FOCUS_OUT);
 			} break;
 			case r5_platform::WINDOW_EVENT_KEY: {
-				_key_event(event);
+				_key_event(p_window, event);
 			} break;
 			case r5_platform::WINDOW_EVENT_MOUSE_MOTION: {
-				_mouse_motion_event(event);
+				_mouse_motion_event(p_window, event);
 			} break;
 			case r5_platform::WINDOW_EVENT_MOUSE_BUTTON: {
-				_mouse_button_event(event);
+				_mouse_button_event(p_window, event);
 			} break;
 			case r5_platform::WINDOW_EVENT_MOUSE_WHEEL: {
-				_mouse_wheel_event(event);
+				_mouse_wheel_event(p_window, event);
 			} break;
 			case r5_platform::WINDOW_EVENT_MOUSE_ENTER: {
-				_send_window_event(DisplayServerEnums::WINDOW_EVENT_MOUSE_ENTER);
+				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_MOUSE_ENTER);
 			} break;
 			case r5_platform::WINDOW_EVENT_MOUSE_EXIT: {
-				_send_window_event(DisplayServerEnums::WINDOW_EVENT_MOUSE_EXIT);
+				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_MOUSE_EXIT);
 			} break;
 			case r5_platform::WINDOW_EVENT_IME_UPDATE: {
 				const String text = String::utf8(event.text.data(), event.text.size());
@@ -868,13 +1385,15 @@ void DisplayServerR5::process_events() {
 				}
 			} break;
 			case r5_platform::WINDOW_EVENT_IME_COMMIT: {
-				_ime_commit(String::utf8(event.text.data(), event.text.size()));
+				_ime_commit(p_window, String::utf8(event.text.data(), event.text.size()));
 			} break;
 			case r5_platform::WINDOW_EVENT_CLOSE_REQUEST: {
-				_send_window_event(DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
+				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
 			} break;
 			case r5_platform::WINDOW_EVENT_DROP_FILES: {
-				if (!main_window.drop_files_callback.is_valid()) {
+				// A copy: the callback may close the window.
+				const Callable callback = wd.drop_files_callback;
+				if (!callback.is_valid()) {
 					break;
 				}
 				Vector<String> files;
@@ -886,53 +1405,51 @@ void DisplayServerR5::process_events() {
 				const Variant *v_args[1] = { &v_files };
 				Variant ret;
 				Callable::CallError ce;
-				main_window.drop_files_callback.callp((const Variant **)&v_args, 1, ret, ce);
+				callback.callp((const Variant **)&v_args, 1, ret, ce);
 				if (ce.error != Callable::CallError::CALL_OK) {
-					ERR_PRINT(vformat("Failed to execute drop files callback: %s.", Variant::get_callable_error_text(main_window.drop_files_callback, v_args, 1, ce)));
+					ERR_PRINT(vformat("Failed to execute drop files callback: %s.", Variant::get_callable_error_text(callback, v_args, 1, ce)));
 				}
 			} break;
 			case r5_platform::WINDOW_EVENT_MINIMIZED: {
-				main_window.minimized = event.flag;
-				if (!event.flag && main_window.mode == DisplayServerEnums::WINDOW_MODE_MINIMIZED) {
+				wd.minimized = event.flag;
+				if (!event.flag && wd.mode == DisplayServerEnums::WINDOW_MODE_MINIMIZED) {
 					// Restored from the Deskbar: the mode before is no longer known.
-					main_window.mode = DisplayServerEnums::WINDOW_MODE_WINDOWED;
+					wd.mode = DisplayServerEnums::WINDOW_MODE_WINDOWED;
 				}
 			} break;
 			case r5_platform::WINDOW_EVENT_VISIBLE: {
-				main_window.visible = event.flag;
+				wd.visible = event.flag;
 			} break;
 		}
 	}
-
-	Input::get_singleton()->flush_buffered_events();
 }
 
 void DisplayServerR5::gl_window_make_current(DisplayServerEnums::WindowID p_window_id) {
 #if defined(GLES3_ENABLED)
-	if (gl_enabled && main_window.window) {
-		r5_platform::window_gl_make_current(main_window.window);
+	if (gl_enabled && windows.has(DisplayServerEnums::MAIN_WINDOW_ID)) {
+		r5_platform::window_gl_make_current(windows[DisplayServerEnums::MAIN_WINDOW_ID].window);
 	}
 #endif
 }
 
 void DisplayServerR5::release_rendering_thread() {
 #if defined(GLES3_ENABLED)
-	if (gl_enabled && main_window.window) {
-		r5_platform::window_gl_release_current(main_window.window);
+	if (gl_enabled && windows.has(DisplayServerEnums::MAIN_WINDOW_ID)) {
+		r5_platform::window_gl_release_current(windows[DisplayServerEnums::MAIN_WINDOW_ID].window);
 	}
 #endif
 }
 
 void DisplayServerR5::swap_buffers() {
 #if defined(GLES3_ENABLED)
-	if (!gl_enabled || !main_window.window) {
+	if (!gl_enabled || !windows.has(DisplayServerEnums::MAIN_WINDOW_ID)) {
 		return;
 	}
-	r5_platform::window_gl_swap_buffers(main_window.window);
+	r5_platform::window_gl_swap_buffers(windows[DisplayServerEnums::MAIN_WINDOW_ID].window);
 	if (gl_vsync) {
 		// BGLView cannot swap on the screen's retrace yet (#5509); the
 		// frame waits for it here instead.
-		r5_platform::window_gl_wait_frame(main_window.window, screen_get_refresh_rate(window_get_current_screen()));
+		r5_platform::window_gl_wait_frame(windows[DisplayServerEnums::MAIN_WINDOW_ID].window, screen_get_refresh_rate(window_get_current_screen()));
 	}
 #endif
 }
@@ -1044,45 +1561,19 @@ DisplayServerR5::DisplayServerR5(const String &p_rendering_driver, DisplayServer
 		position = Point2i(screen_x + (screen_width - p_resolution.width) / 2, screen_y + (screen_height - p_resolution.height) / 2);
 	}
 
-	main_window.title = "Godot";
-	main_window.window = r5_platform::window_create(main_window.title.utf8().get_data(), position.x, position.y, p_resolution.width, p_resolution.height);
-	main_window.rect = Rect2i(position, p_resolution);
-
-	for (int i = 0; i < DisplayServerEnums::WINDOW_FLAG_MAX; i++) {
-		if (p_flags & (1u << i)) {
-			window_set_flag(DisplayServerEnums::WindowFlags(i), true);
-		}
+	Error window_error;
+	const DisplayServerEnums::WindowID main_id = _create_window(p_mode, p_vsync_mode, p_flags, Rect2i(position, p_resolution), window_error);
+	if (window_error != OK || main_id != DisplayServerEnums::MAIN_WINDOW_ID) {
+		r_error = ERR_CANT_CREATE;
+		ERR_FAIL_MSG(vformat("Can't create a %s window.", rendering_driver));
 	}
+	WindowData &main_window = windows[DisplayServerEnums::MAIN_WINDOW_ID];
 
 	r5_platform::window_show(main_window.window);
 	main_window.visible = r5_platform::window_is_visible(main_window.window);
 
-	if (!AccessibilityServer::get_singleton()->window_create(DisplayServerEnums::MAIN_WINDOW_ID, nullptr)) {
-		if (OS::get_singleton()->is_stdout_verbose()) {
-			ERR_PRINT("Can't create an accessibility adapter for window, accessibility support disabled!");
-		}
-	}
-
 #if defined(RD_ENABLED)
 	if (rendering_context) {
-		union {
-#ifdef VULKAN_ENABLED
-			RenderingContextDriverVulkanR5::WindowPlatformData vulkan;
-#endif
-		} wpd;
-#ifdef VULKAN_ENABLED
-		if (rendering_driver == "vulkan") {
-			wpd.vulkan.view = r5_platform::window_view(main_window.window);
-		}
-#endif
-		if (rendering_context->window_create(DisplayServerEnums::MAIN_WINDOW_ID, &wpd) != OK) {
-			r_error = ERR_CANT_CREATE;
-			ERR_FAIL_MSG(vformat("Can't create a %s window.", rendering_driver));
-		}
-		rendering_context->window_set_size(DisplayServerEnums::MAIN_WINDOW_ID, p_resolution.width, p_resolution.height);
-		// Before screen_create(), as on Wayland.
-		rendering_context->window_set_vsync_mode(DisplayServerEnums::MAIN_WINDOW_ID, p_vsync_mode);
-
 		rendering_device = memnew(RenderingDevice);
 		if (rendering_device->initialize(rendering_context, DisplayServerEnums::MAIN_WINDOW_ID) != OK) {
 			memdelete(rendering_device);
@@ -1124,30 +1615,43 @@ DisplayServerR5::~DisplayServerR5() {
 		native_menu = nullptr;
 	}
 
-	AccessibilityServer::get_singleton()->window_destroy(DisplayServerEnums::MAIN_WINDOW_ID);
-
-	// Vulkan lets go of the BView before the BWindow closes.
+	// Vulkan lets go of every BView before its BWindow closes.
+	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+		AccessibilityServer::get_singleton()->window_destroy(E.key);
+#if defined(RD_ENABLED)
+		if (rendering_device) {
+			rendering_device->screen_free(E.key);
+		}
+		if (rendering_context) {
+			rendering_context->window_destroy(E.key);
+		}
+#endif
+	}
 #if defined(RD_ENABLED)
 	if (rendering_device) {
-		rendering_device->screen_free(DisplayServerEnums::MAIN_WINDOW_ID);
 		memdelete(rendering_device);
 		rendering_device = nullptr;
 	}
 	if (rendering_context) {
-		rendering_context->window_destroy(DisplayServerEnums::MAIN_WINDOW_ID);
 		memdelete(rendering_context);
 		rendering_context = nullptr;
 	}
 #endif
 
 #if defined(GLES3_ENABLED)
-	if (gl_enabled && main_window.window) {
-		r5_platform::window_gl_destroy(main_window.window);
+	if (gl_enabled && windows.has(DisplayServerEnums::MAIN_WINDOW_ID)) {
+		r5_platform::window_gl_destroy(windows[DisplayServerEnums::MAIN_WINDOW_ID].window);
 	}
 #endif
-	if (main_window.window) {
-		r5_platform::window_destroy(main_window.window);
-		main_window.window = nullptr;
+	// The children before their parents leave their subsets.
+	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+		if (E.key != DisplayServerEnums::MAIN_WINDOW_ID) {
+			r5_platform::window_destroy(E.value.window);
+		}
 	}
+	if (windows.has(DisplayServerEnums::MAIN_WINDOW_ID)) {
+		r5_platform::window_destroy(windows[DisplayServerEnums::MAIN_WINDOW_ID].window);
+	}
+	windows.clear();
 	r5_platform::app_stop();
 }

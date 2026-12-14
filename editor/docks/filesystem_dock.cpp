@@ -2404,6 +2404,10 @@ void FileSystemDock::_file_option(int p_option, const Vector<String> &p_selected
 				terminal_emulators.push_back("alacritty");
 				terminal_emulators.push_back("urxvt");
 				terminal_emulators.push_back("xterm");
+#elif defined(R5_ENABLED)
+				// R5: Haiku's Terminal, where every R5 and Haiku system keeps
+				// its programs (B_SYSTEM_APPS_DIRECTORY).
+				terminal_emulators.push_back("/boot/system/apps/Terminal");
 #endif
 			} else {
 				// Use the user-specified terminal.
@@ -2467,6 +2471,14 @@ void FileSystemDock::_file_option(int p_option, const Vector<String> &p_selected
 					terminal_emulator_args.push_back("cd '{directory}' && exec $SHELL");
 					append_default_args = false;
 				}
+			}
+#endif
+
+#ifdef R5_ENABLED
+			// R5: Haiku's Terminal starts in a folder with -w
+			// (src/apps/terminal/Arguments.cpp).
+			if (terminal_emulator_setting.is_empty() && flags.is_empty()) {
+				terminal_emulator_args.push_back("-w");
 			}
 #endif
 
