@@ -106,9 +106,9 @@ Error AudioDriverMediaKit::init() {
 	if (output_format.rate > 0) {
 		mix_rate = output_format.rate;
 	}
-	print_verbose(vformat("MediaKit: %d Hz, %d channels, sample kind %d, %d frames asked, latency %.1f ms",
+	print_verbose(vformat("MediaKit: %d Hz, %d channels, sample kind %d, %d frames asked, %d bytes a buffer taken, latency %.1f ms",
 			output_format.rate, output_format.channels, int(output_format.kind), buffer_frames,
-			r5_platform::audio_output_latency(output) * 1000.0));
+			int(output_format.buffer_bytes), r5_platform::audio_output_latency(output) * 1000.0));
 	return OK;
 }
 
