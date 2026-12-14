@@ -15,6 +15,8 @@ Step G2: keyboard, mouse, cursor, clipboard, input methods and game controllers.
 
 Step G3: sound and the microphone.
 
+Step G5: the Compatibility renderer (OpenGL).
+
 ## Build
 
 From a Linux host with a Haiku x86_64 cross toolchain and R5's libraries (r5os: `scripts/build-godot.sh` does this):
@@ -24,8 +26,11 @@ scons platform=r5 target=template_debug arch=x86_64 \
 	r5_cross_tools=<haiku>/generated.x86_64/cross-tools-x86_64 \
 	r5_lib_path=<folder with libr5storage.so>:<folder with libr5game.so> \
 	r5_include_path=<r5os>/distro/storage:<r5os>/distro/game/lib \
+	r5_gl_include_path=<mesa package>/develop/headers/os/opengl \
 	disable_path_overrides=no module_raycast_enabled=no
 ```
+
+`r5_lib_path` also needs the folder with R5's `libGL.so` (libglvnd, from the image's Mesa package, `develop/lib`), and `r5_gl_include_path` the folder with `GLView.h`. Only `r5_window.cpp` gets that folder: it has its own `GL/` and `KHR/` headers, which must not meet Godot's glad headers. `opengl3=no` builds without OpenGL.
 
 The build needs R5's `vulkan_r5.h` in `thirdparty/vulkan/include/vulkan/` next to `vulkan_core.h` (`scripts/build-godot.sh` copies it from r5os `distro/vulkan/include/vulkan/`). It is not committed here because R5 owns it.
 
@@ -42,6 +47,15 @@ The build needs R5's `vulkan_r5.h` in `thirdparty/vulkan/include/vulkan/` next t
 - While the window is minimised or on another workspace, `window_can_draw()` is false and Godot does not draw.
 
 `RenderingContextDriverVulkanR5` makes the surface with `vkCreateViewSurfaceRFIVE()` on the window's `BView`, looked up with `vkGetInstanceProcAddr()` as R5's VulkanTeapot does. Vulkan itself is R5's loader, `libvulkan.so.1`, which Godot's volk opens.
+
+## OpenGL
+
+The Compatibility renderer (`--rendering-driver opengl3`, or a project made for Compatibility) draws with desktop OpenGL 3.3 in a `BGLView`, as Haiku's GLTeapot and the old Godot 3 Haiku port did. R5's `BGLView` (libglvnd's GL Kit) makes an EGL context on Mesa: llvmpipe without a GPU, Zink on a GPU's Vulkan driver. Mesa's EGL takes a window only through a private class of that GL Kit, so `BGLView` is the way in; Godot's glad loads the GL functions from `libGL.so.1`, as on Linux.
+
+- The `BGLView` is a child of the Godot view with the same place and size, and follows its size (`B_FOLLOW_ALL`). The pointer's messages go to the view under the pointer, so the window hands the `BGLView`'s to the Godot view (`DispatchMessage()`); the cursor is set on both views.
+- The thread that draws holds the context (`LockGL()`) until Godot lets it go (`release_rendering_thread()`).
+- `BGLView::SwapBuffers()` does not wait for the screen yet (r5os issue #5509). With v-sync on, `swap_buffers()` waits after the swap the way R5's Vulkan swapchain does for FIFO: for the screen's retrace (`BScreen::WaitForRetrace()`) while the graphics driver has one, otherwise until one refresh period has passed since the last frame. `--disable-vsync` and the project's v-sync setting turn that off.
+- When Vulkan cannot start and the project allows it (`rendering/rendering_device/fallback_to_opengl3`, on by default), Godot starts on OpenGL, as on Linux.
 
 ## Input
 
@@ -75,6 +89,7 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 | `drivers/unix/dir_access_unix.cpp` | Under `R5_ENABLED`, `get_next()` always asks `stat()` whether an entry is a folder | Haiku's `struct dirent` has no `d_type` |
 | `thirdparty/libogg/ogg/os_types.h` | The Haiku case uses `int16_t` … `uint64_t` from `stdint.h` | It said `long long`, but on x86_64 Haiku `int64_t` is `long`, and Godot's Theora code passes `int64_t*`. Recorded as `thirdparty/libogg/patches/0001-r5-haiku-stdint-types.patch` |
 | `thirdparty/README.md` | Lists both patches | Godot's rule for third-party patches |
+| `drivers/gl_context/SCsub` | `r5` in the list of platforms that build glad's `gl.c` with `GLAD_ENABLED` | The Compatibility renderer loads OpenGL through glad (step G5) |
 
 ## Licence
 

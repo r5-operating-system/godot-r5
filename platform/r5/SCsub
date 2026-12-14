@@ -10,7 +10,6 @@ common_r5 = [
     "r5_system.cpp",
     "dir_access_r5.cpp",
     "display_server_r5.cpp",
-    "r5_window.cpp",
     "r5_input.cpp",
     "key_mapping_r5.cpp",
     "r5_joypad.cpp",
@@ -21,6 +20,16 @@ common_r5 = [
 
 if env["vulkan"]:
     common_r5 += ["rendering_context_driver_vulkan_r5.cpp"]
+
+# The window, with the GL Kit's headers for BGLView (Compatibility, G5) on
+# the include path of this file only: they bring their own GL/ and KHR/,
+# which must not meet Godot's glad headers.
+env_window = env.Clone()
+if env["opengl3"]:
+    for path in env["r5_gl_include_path"].split(":"):
+        if path:
+            env_window.Append(CPPPATH=[path])
+common_r5 += env_window.Object("r5_window.cpp")
 
 if env["library_type"] == "executable":
     common_r5 += ["godot_r5.cpp"]

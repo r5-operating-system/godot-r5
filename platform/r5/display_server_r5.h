@@ -66,6 +66,14 @@ class DisplayServerR5 : public DisplayServer {
 	String ime_text;
 	Vector2i ime_selection;
 
+#ifdef GLES3_ENABLED
+	// The Compatibility renderer: OpenGL in a BGLView (r5_window.cpp).
+	bool gl_enabled = false;
+	// R5's BGLView cannot wait for the screen yet (#5509): with v-sync on,
+	// swap_buffers() waits for the screen itself, or keeps to its refresh
+	// rate (owner's choice, 14 Dec 2026).
+	bool gl_vsync = true;
+#endif
 #ifdef RD_ENABLED
 	RenderingContextDriver *rendering_context = nullptr;
 	RenderingDevice *rendering_device = nullptr;
@@ -176,6 +184,10 @@ public:
 	virtual int64_t window_get_native_handle(DisplayServerEnums::HandleType p_handle_type, DisplayServerEnums::WindowID p_window = DisplayServerEnums::MAIN_WINDOW_ID) const override;
 
 	virtual void process_events() override;
+
+	virtual void gl_window_make_current(DisplayServerEnums::WindowID p_window_id) override;
+	virtual void release_rendering_thread() override;
+	virtual void swap_buffers() override;
 
 	static DisplayServer *create_func(const String &p_rendering_driver, DisplayServerEnums::WindowMode p_mode, DisplayServerEnums::VSyncMode p_vsync_mode, uint32_t p_flags, const Point2i *p_position, const Size2i &p_resolution, int p_screen, DisplayServerEnums::Context p_context, int64_t p_parent_window, Error &r_error);
 	static Vector<String> get_rendering_drivers_func();

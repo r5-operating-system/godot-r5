@@ -7,8 +7,8 @@
 #
 # Step G0 was headless; G1 added the window drawn with Vulkan, G2 input and
 # game controllers (R5's own Game Kit, not SDL), G3 sound (Haiku's Media
-# Kit). OpenGL and AccessKit stay
-# off until Compatibility (G5) and the steps after it.
+# Kit), G5 the Compatibility renderer (OpenGL in a BGLView). AccessKit
+# stays off.
 
 import os
 import sys
@@ -48,6 +48,11 @@ def get_opts():
             "Folder(s) with R5's own headers (R5Storage.h, GameController.h), separated by ':'",
             os.environ.get("R5_INCLUDE_PATH", ""),
         ),
+        (
+            "r5_gl_include_path",
+            "The GL Kit's headers (mesa_devel: develop/headers/os/opengl, with GLView.h); only r5_window.cpp uses them",
+            os.environ.get("R5_GL_INCLUDE_PATH", ""),
+        ),
     ]
 
 
@@ -66,7 +71,9 @@ def get_flags():
         # Vulkan through R5's loader (libvulkan.so.1, opened by volk) and
         # the VK_RFIVE_view_surface window extension.
         "vulkan": True,
-        "opengl3": False,
+        # The Compatibility renderer: desktop OpenGL through Haiku's BGLView
+        # (libGL from libglvnd, Mesa's EGL driver: llvmpipe or Zink).
+        "opengl3": True,
         "sdl": False,
         "accesskit": False,
     }
@@ -123,3 +130,9 @@ def configure(env: "SConsEnvironment"):
     # and confined pointer. libr5game: game controllers (BGameController).
     # libmedia: BSoundPlayer and BMediaRecorder (sound, step G3).
     env.Append(LIBS=["network", "bsd", "gnu", "be", "game", "media", "r5storage", "r5game"])
+
+    if env["opengl3"]:
+        # libGL: BGLView (step G5). Godot's glad loads the GL functions from
+        # it with dlopen()/dlsym() (gladLoaderLoadGL()).
+        env.Append(CPPDEFINES=["GLES3_ENABLED"])
+        env.Append(LIBS=["GL"])
