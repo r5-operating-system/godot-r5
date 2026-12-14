@@ -95,6 +95,7 @@ Patches:
 - `0005-unused-typedef.patch` ([GH-111445](https://github.com/godotengine/godot/pull/111445))
 - `0006-explicit-includes.patch` ([GH-111767](https://github.com/godotengine/godot/pull/111767))
 - `0007-unused-value.patch` ([GH-125561](https://github.com/godotengine/godot/pull/125561))
+- `0008-r5-haiku-timer.patch` (R5: on Haiku, the timer uses `gettimeofday()` from `<sys/time.h>`; Haiku has no `<sys/timex.h>`)
 
 
 ## brotli
