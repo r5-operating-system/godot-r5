@@ -29,6 +29,12 @@ void app_stop();
 // (BApplication::AppActivated()): r_active true when it became active. False
 // when the queue is empty.
 bool app_pop_activation(bool &r_active);
+// True once after the system colours changed (B_COLORS_UPDATED, the
+// Appearance settings or an R5 theme).
+bool app_pop_colors_changed();
+// The panel background and the control highlight (ui_color()), red, green,
+// blue, alpha (step E1: light or dark, the accent colour).
+void ui_colors(uint8_t r_panel[4], uint8_t r_accent[4]);
 
 enum WindowEventType {
 	WINDOW_EVENT_RECT, // x, y, width, height: the content area moved or resized
@@ -155,6 +161,27 @@ bool window_is_zoomed(Window *p_window);
 void window_set_borderless(Window *p_window, bool p_borderless);
 void window_set_resizable(Window *p_window, bool p_resizable);
 void window_set_always_on_top(Window *p_window, bool p_on_top);
+
+// How a window stays with others (step E1), Haiku's window feels.
+enum WindowFeel {
+	WINDOW_FEEL_NORMAL, // B_NORMAL_WINDOW_FEEL
+	WINDOW_FEEL_ON_TOP, // B_FLOATING_ALL_WINDOW_FEEL: over every window
+	// B_FLOATING_SUBSET_WINDOW_FEEL: over the windows of its subset, and
+	// shown while one of them is the active window (a popup, a floating
+	// dock, a transient window).
+	WINDOW_FEEL_FLOATING,
+	// B_MODAL_SUBSET_WINDOW_FEEL: over its subset, which gets no input
+	// while it is open (an exclusive dialog).
+	WINDOW_FEEL_MODAL,
+};
+// Sets the feel and the subset: the windows it floats over or blocks.
+// Haiku takes only windows with the normal feel into a subset
+// (BWindow::AddToSubset()); p_subset lists those.
+void window_set_feel(Window *p_window, WindowFeel p_feel, Window *const *p_subset, int p_subset_count);
+// A window that never becomes the active one (B_AVOID_FOCUS) and takes the
+// first click (B_WILL_ACCEPT_FIRST_CLICK): popups, tooltips; the keys stay
+// with the active window.
+void window_set_no_focus(Window *p_window, bool p_no_focus);
 void window_set_minimizable(Window *p_window, bool p_minimizable);
 void window_set_zoomable(Window *p_window, bool p_zoomable);
 void window_activate(Window *p_window);

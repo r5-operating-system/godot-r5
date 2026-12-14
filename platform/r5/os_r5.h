@@ -5,6 +5,7 @@
 
 #include "audio_driver_media_kit.h"
 
+#include "core/os/mutex.h"
 #include "drivers/unix/os_unix.h"
 
 class JoypadR5;
@@ -18,6 +19,19 @@ class MainLoop;
 // driver when the media_server cannot be reached).
 class OS_R5 : public OS_Unix {
 	MainLoop *main_loop = nullptr;
+
+	// The fonts in the font folders, read once (get_system_fonts()).
+	struct FontFace {
+		String family;
+		String path;
+		int weight = 400;
+		int stretch = 100;
+		bool italic = false;
+	};
+	mutable Vector<FontFace> font_faces;
+	mutable bool font_faces_read = false;
+	mutable Mutex font_faces_mutex;
+	void _read_font_faces() const;
 	JoypadR5 *joypad = nullptr;
 	AudioDriverMediaKit driver_media_kit;
 
@@ -54,6 +68,12 @@ public:
 
 	virtual String get_system_ca_certificates() override;
 	virtual Error get_entropy(uint8_t *r_buffer, int p_bytes) override;
+
+	// Step E1.
+	virtual Error shell_open(const String &p_uri) override;
+	virtual Error move_to_trash(const String &p_path) override;
+	virtual Vector<String> get_system_fonts() const override;
+	virtual String get_system_font_path(const String &p_font_name, int p_weight = 400, int p_stretch = 100, bool p_italic = false) const override;
 
 	void run();
 

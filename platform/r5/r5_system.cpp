@@ -67,6 +67,14 @@ bool r5_platform_find_folder(R5PlatformFolder p_folder, char *p_buffer, size_t p
 			return _find_user_folder(R5_USER_DOWNLOADS_FOLDER, p_buffer, p_size);
 		case R5_PLATFORM_FOLDER_MUSIC:
 			return _find_user_folder(R5_USER_MUSIC_FOLDER, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_SYSTEM_FONTS:
+			return _find_directory(B_SYSTEM_FONTS_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_SYSTEM_NONPACKAGED_FONTS:
+			return _find_directory(B_SYSTEM_NONPACKAGED_FONTS_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_USER_FONTS:
+			return _find_directory(B_USER_FONTS_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_USER_NONPACKAGED_FONTS:
+			return _find_directory(B_USER_NONPACKAGED_FONTS_DIRECTORY, p_buffer, p_size);
 	}
 	return false;
 }

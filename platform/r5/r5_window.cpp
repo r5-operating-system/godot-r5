@@ -33,6 +33,7 @@
 #include <support/Locker.h>
 
 #include <deque>
+#include <vector>
 
 #include <fcntl.h>
 #include <math.h>
@@ -52,6 +53,7 @@ static volatile status_t sAppStatus = B_NO_INIT;
 // (app_pop_activation()).
 static BLocker sAppEventsLock("godot app events");
 static std::deque<bool> sAppActivations;
+static bool sAppColorsChanged = false;
 
 class Window;
 
@@ -76,6 +78,16 @@ public:
 	virtual void AppActivated(bool p_active) override {
 		BAutolock lock(sAppEventsLock);
 		sAppActivations.push_back(p_active);
+	}
+
+	// B_COLORS_UPDATED does not reach MessageReceived(): BApplication
+	// passes it on to the windows in DispatchMessage() (Application.cpp).
+	virtual void DispatchMessage(BMessage *p_message, BHandler *p_handler) override {
+		if (p_message->what == B_COLORS_UPDATED) {
+			BAutolock lock(sAppEventsLock);
+			sAppColorsChanged = true;
+		}
+		BApplication::DispatchMessage(p_message, p_handler);
 	}
 
 	virtual void MessageReceived(BMessage *p_message) override {
@@ -207,6 +219,9 @@ public:
 	bool gl_retrace_failed = false;
 	bigtime_t gl_last_frame = 0;
 #endif
+
+	// The windows of its subset (window_set_feel()).
+	std::vector<BWindow *> subset;
 
 	BRect saved_frame;
 	bool fullscreen = false;
@@ -834,6 +849,26 @@ bool app_pop_activation(bool &r_active) {
 	return true;
 }
 
+bool app_pop_colors_changed() {
+	BAutolock lock(sAppEventsLock);
+	const bool changed = sAppColorsChanged;
+	sAppColorsChanged = false;
+	return changed;
+}
+
+void ui_colors(uint8_t r_panel[4], uint8_t r_accent[4]) {
+	const rgb_color panel = ui_color(B_PANEL_BACKGROUND_COLOR);
+	const rgb_color accent = ui_color(B_CONTROL_HIGHLIGHT_COLOR);
+	r_panel[0] = panel.red;
+	r_panel[1] = panel.green;
+	r_panel[2] = panel.blue;
+	r_panel[3] = panel.alpha;
+	r_accent[0] = accent.red;
+	r_accent[1] = accent.green;
+	r_accent[2] = accent.blue;
+	r_accent[3] = accent.alpha;
+}
+
 Window *window_create(const char *p_title, int32_t p_x, int32_t p_y, int32_t p_width, int32_t p_height) {
 	BRect frame(p_x, p_y, p_x + p_width - 1, p_y + p_height - 1);
 	Window *window = new Window(frame, p_title);
@@ -1064,6 +1099,38 @@ void window_set_always_on_top(Window *p_window, bool p_on_top) {
 	// MediaPlayer's "Always on top" (MainWin::_ToggleAlwaysOnTop()).
 	BAutolock lock(p_window);
 	p_window->SetFeel(p_on_top ? B_FLOATING_ALL_WINDOW_FEEL : B_NORMAL_WINDOW_FEEL);
+}
+
+void window_set_feel(Window *p_window, WindowFeel p_feel, Window *const *p_subset, int p_subset_count) {
+	BAutolock lock(p_window);
+	// Out of the old subset while the feel still has one, then the new
+	// feel, then the new subset (BWindow::AddToSubset() wants a subset
+	// feel on this window and the normal feel on the other).
+	const window_feel old_feel = p_window->Feel();
+	if (old_feel == B_FLOATING_SUBSET_WINDOW_FEEL || old_feel == B_MODAL_SUBSET_WINDOW_FEEL) {
+		for (BWindow *other : p_window->subset) {
+			p_window->RemoveFromSubset(other);
+		}
+	}
+	p_window->subset.clear();
+	static const window_feel kFeels[] = {
+		B_NORMAL_WINDOW_FEEL,
+		B_FLOATING_ALL_WINDOW_FEEL,
+		B_FLOATING_SUBSET_WINDOW_FEEL,
+		B_MODAL_SUBSET_WINDOW_FEEL,
+	};
+	p_window->SetFeel(kFeels[p_feel]);
+	if (p_feel == WINDOW_FEEL_FLOATING || p_feel == WINDOW_FEEL_MODAL) {
+		for (int i = 0; i < p_subset_count; i++) {
+			if (p_subset[i] != nullptr && p_window->AddToSubset(p_subset[i]) == B_OK) {
+				p_window->subset.push_back(p_subset[i]);
+			}
+		}
+	}
+}
+
+void window_set_no_focus(Window *p_window, bool p_no_focus) {
+	_set_flag(p_window, B_AVOID_FOCUS | B_WILL_ACCEPT_FIRST_CLICK, p_no_focus);
 }
 
 void window_activate(Window *p_window) {

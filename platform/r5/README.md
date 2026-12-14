@@ -17,6 +17,8 @@ Step G3: sound and the microphone.
 
 Step G5: the Compatibility renderer (OpenGL).
 
+Step E1: the editor and the project manager with their own windows: each Godot window is a `BWindow`. `shell_open()`, the Trash, the system fonts, light or dark, and Haiku's Terminal for "Open in Terminal".
+
 Step E0: the editor builds (`target=editor`) and imports and exports a project headless. Threads get a 1 MiB stack, files dropped from Tracker reach Godot, and Godot hears when the program becomes the active one.
 
 ## Build
@@ -38,9 +40,13 @@ The build needs R5's `vulkan_r5.h` in `thirdparty/vulkan/include/vulkan/` next t
 
 `module_raycast_enabled=no`: Embree does not know Haiku yet (it sets its `__UNIX__` paths only for Linux, FreeBSD, Cygwin and macOS, `thirdparty/embree/common/sys/platform.h`). Without it occlusion culling is not available.
 
-## The window
+## The windows
 
-`DisplayServerR5` (`display_server_r5.h`) has one window; Godot draws its own sub-windows inside it, as on Android. The Haiku side is in `r5_window.cpp`. Only the `r5_*.cpp` files include Be headers, and their headers pass only plain types, so Godot's sources and the Be headers never meet in one file:
+`DisplayServerR5` (`display_server_r5.h`) keeps a list of windows, as `DisplayServerX11` does: each Godot window is a `BWindow` with one `BView` and its own Vulkan surface (`FEATURE_SUBWINDOWS`). With OpenGL there is one window and Godot draws its sub-windows inside it, as on Android: each `BGLView` has its own context, and the Compatibility renderer wants one for all windows. `--single-window` and the project setting `display/window/subwindows/embed_subwindows` also keep everything in one window. The Haiku side is in `r5_window.cpp`.
+
+- A transient window (a floating dock, a dialog) has Haiku's `B_FLOATING_SUBSET_WINDOW_FEEL`, an exclusive one `B_MODAL_SUBSET_WINDOW_FEEL`, with its parent in its subset (`AddToSubset()`). Haiku takes only windows with the normal feel into a subset, so a sub-menu's subset is the first ancestor with the normal feel. Floating windows show while a window of their subset is the active one, like the tool windows of other Haiku programs.
+- A popup (a menu, a tooltip, the completion list) has no border and never becomes the active window (`B_AVOID_FOCUS`, `B_WILL_ACCEPT_FIRST_CLICK`). The keys stay with the window under it and go to the newest popup, and a button pressed outside the popups closes them (the pointer anywhere on the screen, `get_mouse()`), as on X11. Popups also close when another program becomes the active one.
+- Always on top is `B_FLOATING_ALL_WINDOW_FEEL`, as MediaPlayer does it. Only the `r5_*.cpp` files include Be headers, and their headers pass only plain types, so Godot's sources and the Be headers never meet in one file:
 
 - The `BApplication` runs on a thread of its own, as in SDL's Haiku backend. Each `BWindow` runs on its own thread too. Neither calls into Godot: the window's hooks (`FrameMoved`, `FrameResized`, `WindowActivated`, `Minimize`, `Zoom`, `WorkspaceActivated`, `WorkspacesChanged`, `QuitRequested`) queue an event, and `process_events()` takes the events on Godot's main thread.
 - The close button and Quit from the Deskbar are a close request; the game decides.
@@ -72,6 +78,10 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 
 ## The program and its threads
 
+- `shell_open()` runs Haiku's `open` (a path or `file://` URL opens with the file's preferred program, a folder in Tracker; another URL with the program for its scheme), as the Linux port runs `xdg-open`. `move_to_trash()` runs Haiku's `trash`, which writes the original place, so Tracker can put it back.
+- System fonts: the faces in the four font folders app_server reads (`B_SYSTEM_FONTS_DIRECTORY` and the others), read once with Godot's own FreeType; Haiku has no public call that gives a font's file. `sans-serif`, `serif` and `monospace` are the Noto families, Haiku's defaults.
+- Light or dark comes from the panel background (`ui_color(B_PANEL_BACKGROUND_COLOR)`), the accent colour from the control highlight; `B_COLORS_UPDATED` tells Godot when they change.
+
 - When one of the program's windows becomes the active window, the registrar sends `B_APP_ACTIVATED` (`BApplication::AppActivated()`), and again when another program takes over. Godot gets `NOTIFICATION_APPLICATION_FOCUS_IN` and `_OUT` once per change, as from `WM_ACTIVATEAPP` on Windows. The editor rescans its files then; a game may pause.
 - Files dropped from Tracker arrive as a dropped message with `refs` (`B_SIMPLE_DATA`), the way Haiku's own programs take them; their paths go to the window's drop-files callback. With OpenGL a drop on the `BGLView` goes to the Godot view.
 - Godot's `Thread` is the R5 one (`platform_thread.h`, `thread_r5.cpp`, `PLATFORM_THREAD_OVERRIDE`): Apple's `drivers/apple/thread_apple.cpp` without its QoS classes. A new thread on Haiku gets 256 KiB of stack (`USER_STACK_SIZE`); Godot's get 1 MiB, 2 MiB in a build without optimisation, as on Apple, where Godot found 512 KiB too small for SPIRV-Cross.
@@ -98,6 +108,7 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 | `thirdparty/libogg/ogg/os_types.h` | The Haiku case uses `int16_t` … `uint64_t` from `stdint.h` | It said `long long`, but on x86_64 Haiku `int64_t` is `long`, and Godot's Theora code passes `int64_t*`. Recorded as `thirdparty/libogg/patches/0001-r5-haiku-stdint-types.patch` |
 | `thirdparty/README.md` | Lists both patches | Godot's rule for third-party patches |
 | `drivers/gl_context/SCsub` | `r5` in the list of platforms that build glad's `gl.c` with `GLAD_ENABLED` | The Compatibility renderer loads OpenGL through glad (step G5) |
+| `editor/docks/filesystem_dock.cpp` | Under `R5_ENABLED`, "Open in Terminal" starts Haiku's Terminal (`/boot/system/apps/Terminal -w <folder>`) when no terminal is set | Godot knows only the Linux, macOS and Windows terminals |
 | `drivers/unix/thread_posix.cpp` | Its empty `init_thread_posix()` also for `R5_ENABLED` with `PLATFORM_THREAD_OVERRIDE`, not only for Apple | R5 has its own `Thread` (step E0); Godot's POSIX one would set functions on a class that has none |
 
 ## Licence
