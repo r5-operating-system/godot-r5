@@ -8,6 +8,7 @@ Import("env")
 common_r5 = [
     "os_r5.cpp",
     "r5_system.cpp",
+    "dir_access_r5.cpp",
 ]
 
 if env["library_type"] == "executable":

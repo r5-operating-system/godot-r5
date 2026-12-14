@@ -3,6 +3,7 @@
 
 #include "os_r5.h"
 
+#include "dir_access_r5.h"
 #include "r5_system.h"
 
 #include "core/io/dir_access.h"
@@ -28,6 +29,11 @@ static String _r5_folder(R5PlatformFolder p_folder) {
 
 void OS_R5::initialize() {
 	OS_Unix::initialize_core();
+
+	// Haiku's create_directory() for make_dir_recursive() (dir_access_r5.h).
+	DirAccess::make_default<DirAccessR5>(DirAccess::ACCESS_RESOURCES);
+	DirAccess::make_default<DirAccessR5>(DirAccess::ACCESS_USERDATA);
+	DirAccess::make_default<DirAccessR5>(DirAccess::ACCESS_FILESYSTEM);
 }
 
 void OS_R5::initialize_joypads() {
