@@ -121,6 +121,8 @@ public:
 	// Haiku's Zoom() (Window.cpp) zooms when the size is not the zoom size
 	// and zooms back otherwise: each call of this hook flips the state. A
 	// resize to another size ends it.
+	// The hook below would hide BWindow::Zoom() without arguments.
+	using BWindow::Zoom;
 	virtual void Zoom(BPoint p_origin, float p_width, float p_height) override {
 		zoomed = !zoomed;
 		zoom_width = p_width;
