@@ -619,6 +619,10 @@ Files extracted from upstream source:
 - `include/ogg/*.h` in `ogg/` (run `configure` to generate `config_types.h`)
 - `COPYING`
 
+Patches:
+
+- `0001-r5-haiku-stdint-types.patch` (R5: on Haiku, use the fixed-width types like `config_types.h` does elsewhere)
+
 
 ## libpng
 
