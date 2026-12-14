@@ -44,21 +44,6 @@ enum R5PlatformCreateResult {
 // folder above it, mode 0775 like Godot's make_dir().
 R5PlatformCreateResult r5_platform_create_directory(const char *p_path);
 
-// Opens a file or folder (p_target starts with '/') the way Haiku's `open`
-// does: Tracker opens it with its preferred program, a folder in a Tracker
-// window. Anything else is a URL, opened with the program for its scheme
-// (BUrl::OpenWithPreferredApplication()). A Haiku status, 0 on success.
-int32_t r5_platform_open(const char *p_target);
-
-// Moves p_path into the Trash of its volume the way Haiku's `trash` and
-// Tracker do: the original place goes into the attribute
-// "_trk/original_path", so Tracker can put it back. A Haiku status, 0 on
-// success.
-int32_t r5_platform_move_to_trash(const char *p_path);
-
-// A Haiku status as text (strerror()).
-const char *r5_platform_status_text(int32_t p_status);
-
 // Bytes of memory from get_system_info(): all, unused, and unused plus
 // free swap.
 bool r5_platform_memory(uint64_t *r_physical, uint64_t *r_free, uint64_t *r_available);
