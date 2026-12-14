@@ -1,0 +1,13 @@
+diff --git a/thirdparty/basis_universal/encoder/basisu_enc.cpp b/thirdparty/basis_universal/encoder/basisu_enc.cpp
+index e9c8a01388..8ac799df23 100644
+--- a/thirdparty/basis_universal/encoder/basisu_enc.cpp
++++ b/thirdparty/basis_universal/encoder/basisu_enc.cpp
+@@ -286,7 +286,7 @@ namespace basisu
+ 	{
+ 		QueryPerformanceFrequency(reinterpret_cast<LARGE_INTEGER*>(pTicks));
+ 	}
+-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__EMSCRIPTEN__)
++#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__EMSCRIPTEN__) || defined(__HAIKU__)
+ #include <sys/time.h>
+ 	inline void query_counter(timer_ticks* pTicks)
+ 	{
