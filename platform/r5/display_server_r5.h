@@ -82,9 +82,13 @@ class DisplayServerR5 : public DisplayServer {
 	};
 	CustomCursor custom_cursors[DisplayServerEnums::CURSOR_MAX];
 	BitField<MouseButtonMask> last_button_state = MouseButtonMask::NONE;
-	// The program is the active one (B_APP_ACTIVATED), for
-	// NOTIFICATION_APPLICATION_FOCUS_IN and _OUT.
+	// The program is the active one: one of its windows has the focus
+	// (_update_app_focus()), for NOTIFICATION_APPLICATION_FOCUS_IN and _OUT.
 	bool app_focused = false;
+	// When the last Godot window lost the focus (OS ticks, usec); 0 while
+	// one has it.
+	uint64_t app_focus_lost_usec = 0;
+	void _update_app_focus();
 	// In screen coordinates, so a move from one window into another is not
 	// a jump.
 	Point2 last_mouse_pos;

@@ -25,10 +25,6 @@ namespace r5_platform {
 bool app_start();
 // Quits the BApplication and waits for its thread.
 void app_stop();
-// The oldest queued change of the program being the active one
-// (BApplication::AppActivated()): r_active true when it became active. False
-// when the queue is empty.
-bool app_pop_activation(bool &r_active);
 // True once after the system colours changed (B_COLORS_UPDATED, the
 // Appearance settings or an R5 theme).
 bool app_pop_colors_changed();

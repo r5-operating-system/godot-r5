@@ -17,7 +17,7 @@ Step G3: sound and the microphone.
 
 Step G5: the Compatibility renderer (OpenGL).
 
-Step E1: the editor and the project manager with their own windows: each Godot window is a `BWindow`. `shell_open()`, the Trash, the system fonts, light or dark, and Haiku's Terminal for "Open in Terminal".
+Step E1: the editor and the project manager with their own windows: each Godot window is a `BWindow`. `shell_open()`, the Trash, the system fonts, light or dark, and Haiku's Terminal for "Open in Terminal". QEMU round 2: the windows, popups, fonts and theme work; the project manager and the editor draw completely.
 
 Step E0: the editor builds (`target=editor`) and imports and exports a project headless. Threads get a 1 MiB stack, files dropped from Tracker reach Godot, and Godot hears when the program becomes the active one.
 
@@ -78,11 +78,11 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 
 ## The program and its threads
 
-- `shell_open()` runs Haiku's `open` (a path or `file://` URL opens with the file's preferred program, a folder in Tracker; another URL with the program for its scheme), as the Linux port runs `xdg-open`. `move_to_trash()` runs Haiku's `trash`, which writes the original place, so Tracker can put it back.
+- `shell_open()` does what Haiku's `open` command does, inside the program (`r5_platform_open()` in `r5_system.cpp`): a path or `file://` URL goes to Tracker, which opens the file with its preferred program and a folder in a window; another URL opens with the program for its scheme (`BUrl::OpenWithPreferredApplication()`). `move_to_trash()` does what `trash` and Tracker do: into the Trash of the file's volume, with the original place in the attribute `_trk/original_path`, so Tracker can put it back. Both first ran the commands as child processes; in QEMU both reported failure, and the native calls give a Haiku status that says why.
 - System fonts: the faces in the four font folders app_server reads (`B_SYSTEM_FONTS_DIRECTORY` and the others), read once with Godot's own FreeType; Haiku has no public call that gives a font's file. `sans-serif`, `serif` and `monospace` are the Noto families, Haiku's defaults.
 - Light or dark comes from the panel background (`ui_color(B_PANEL_BACKGROUND_COLOR)`), the accent colour from the control highlight; `B_COLORS_UPDATED` tells Godot when they change.
 
-- When one of the program's windows becomes the active window, the registrar sends `B_APP_ACTIVATED` (`BApplication::AppActivated()`), and again when another program takes over. Godot gets `NOTIFICATION_APPLICATION_FOCUS_IN` and `_OUT` once per change, as from `WM_ACTIVATEAPP` on Windows. The editor rescans its files then; a game may pause.
+- The program is the active one while one of its windows is the active window (`BWindow::WindowActivated()`), as `DisplayServerX11` decides it from its windows. Godot gets `NOTIFICATION_APPLICATION_FOCUS_IN` and `_OUT` once per change, as from `WM_ACTIVATEAPP` on Windows; the focus going from one Godot window to another is not a change (100 ms grace). The editor rescans its files then; a game may pause. `BApplication::AppActivated()` was the first way (step E0), but in QEMU Godot heard no `B_APP_ACTIVATED`.
 - Files dropped from Tracker arrive as a dropped message with `refs` (`B_SIMPLE_DATA`), the way Haiku's own programs take them; their paths go to the window's drop-files callback. With OpenGL a drop on the `BGLView` goes to the Godot view.
 - Godot's `Thread` is the R5 one (`platform_thread.h`, `thread_r5.cpp`, `PLATFORM_THREAD_OVERRIDE`): Apple's `drivers/apple/thread_apple.cpp` without its QoS classes. A new thread on Haiku gets 256 KiB of stack (`USER_STACK_SIZE`); Godot's get 1 MiB, 2 MiB in a build without optimisation, as on Apple, where Godot found 512 KiB too small for SPIRV-Cross.
 

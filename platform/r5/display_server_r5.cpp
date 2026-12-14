@@ -1302,25 +1302,6 @@ int64_t DisplayServerR5::window_get_native_handle(DisplayServerEnums::HandleType
 }
 
 void DisplayServerR5::process_events() {
-	// The editor rescans its files when it comes back (EditorNode,
-	// NOTIFICATION_APPLICATION_FOCUS_IN); a game may pause. Once per change,
-	// as WM_ACTIVATEAPP in DisplayServerWindows.
-	bool app_active;
-	while (r5_platform::app_pop_activation(app_active)) {
-		if (app_active == app_focused) {
-			continue;
-		}
-		app_focused = app_active;
-		if (!app_focused && !popup_list.is_empty() && windows.has(popup_list.front()->get())) {
-			// Another program took over: the popups close, as a click
-			// outside them would close them.
-			_send_window_event(windows[popup_list.front()->get()], DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
-		}
-		if (OS::get_singleton()->get_main_loop()) {
-			OS::get_singleton()->get_main_loop()->notification(app_focused ? MainLoop::NOTIFICATION_APPLICATION_FOCUS_IN : MainLoop::NOTIFICATION_APPLICATION_FOCUS_OUT);
-		}
-	}
-
 	if (r5_platform::app_pop_colors_changed() && system_theme_changed.is_valid()) {
 		system_theme_changed.call();
 	}
@@ -1332,8 +1313,59 @@ void DisplayServerR5::process_events() {
 	for (const DisplayServerEnums::WindowID id : ids) {
 		_process_window_events(id);
 	}
+	_update_app_focus();
 
 	Input::get_singleton()->flush_buffered_events();
+}
+
+// The program is the active one while one of its windows is the active
+// window (BWindow::WindowActivated()), as DisplayServerX11 decides it from
+// its windows' FocusIn and FocusOut. When the focus goes from one Godot
+// window to another, the old one hears it first: the program counts as
+// left only when no Godot window has had the focus for 100 ms. (Step E0
+// first used BApplication::AppActivated(); in QEMU Godot heard no
+// B_APP_ACTIVATED at all, while its windows' activation arrived. The cause
+// was not found; the windows are what Godot itself goes by on X11.)
+void DisplayServerR5::_update_app_focus() {
+	bool any_focused = false;
+	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
+		if (E.value.focused) {
+			any_focused = true;
+			break;
+		}
+	}
+	if (any_focused) {
+		app_focus_lost_usec = 0;
+		if (app_focused) {
+			return;
+		}
+		app_focused = true;
+	} else {
+		if (!app_focused) {
+			return;
+		}
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (app_focus_lost_usec == 0) {
+			app_focus_lost_usec = now;
+			return;
+		}
+		if (now - app_focus_lost_usec < 100000) {
+			return;
+		}
+		app_focus_lost_usec = 0;
+		app_focused = false;
+		if (!popup_list.is_empty() && windows.has(popup_list.front()->get())) {
+			// Another program took over: the popups close, as a click
+			// outside them would close them.
+			_send_window_event(windows[popup_list.front()->get()], DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
+		}
+	}
+	// NOTIFICATION_APPLICATION_FOCUS_IN and _OUT once per change, as
+	// WM_ACTIVATEAPP in DisplayServerWindows. The editor rescans its files
+	// when it comes back (EditorNode); a game may pause.
+	if (OS::get_singleton()->get_main_loop()) {
+		OS::get_singleton()->get_main_loop()->notification(app_focused ? MainLoop::NOTIFICATION_APPLICATION_FOCUS_IN : MainLoop::NOTIFICATION_APPLICATION_FOCUS_OUT);
+	}
 }
 
 void DisplayServerR5::_process_window_events(DisplayServerEnums::WindowID p_window) {

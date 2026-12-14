@@ -49,10 +49,9 @@ static thread_id sAppThread = -1;
 static sem_id sAppReady = -1;
 static volatile bool sAppQuitting = false;
 static volatile status_t sAppStatus = B_NO_INIT;
-// B_APP_ACTIVATED, from the BApplication thread to Godot's main thread
-// (app_pop_activation()).
+// B_COLORS_UPDATED, from the BApplication thread to Godot's main thread
+// (app_pop_colors_changed()).
 static BLocker sAppEventsLock("godot app events");
-static std::deque<bool> sAppActivations;
 static bool sAppColorsChanged = false;
 
 class Window;
@@ -70,15 +69,6 @@ public:
 	}
 
 	virtual bool QuitRequested() override;
-
-	// The registrar sends B_APP_ACTIVATED when one of the program's windows
-	// becomes the active window and the program was not the active one
-	// before, and when another program's window takes over (TRoster::
-	// _AppActivated(), _AppDeactivated()).
-	virtual void AppActivated(bool p_active) override {
-		BAutolock lock(sAppEventsLock);
-		sAppActivations.push_back(p_active);
-	}
 
 	// B_COLORS_UPDATED does not reach MessageReceived(): BApplication
 	// passes it on to the windows in DispatchMessage() (Application.cpp).
@@ -837,16 +827,6 @@ void app_stop() {
 	sAppThread = -1;
 	sAppQuitting = false;
 	keymap_free();
-}
-
-bool app_pop_activation(bool &r_active) {
-	BAutolock lock(sAppEventsLock);
-	if (sAppActivations.empty()) {
-		return false;
-	}
-	r_active = sAppActivations.front();
-	sAppActivations.pop_front();
-	return true;
 }
 
 bool app_pop_colors_changed() {
