@@ -61,8 +61,9 @@ def get_flags():
     return {
         "arch": "x86_64",
         "supported": [],
-        # G0 is headless. The window and Vulkan come in G1.
-        "vulkan": False,
+        # Vulkan through R5's loader (libvulkan.so.1, opened by volk) and
+        # the VK_RFIVE_view_surface window extension.
+        "vulkan": True,
         "opengl3": False,
         "sdl": False,
         "accesskit": False,
@@ -104,9 +105,16 @@ def configure(env: "SConsEnvironment"):
         ]
     )
 
+    if env["vulkan"]:
+        # Godot's bundled Vulkan headers do not have R5's extension:
+        # build-godot.sh in R5 puts vulkan_r5.h next to them.
+        env.Append(CPPDEFINES=["VULKAN_ENABLED"])
+        if not env["use_volk"]:
+            env.Append(LIBS=["vulkan"])
+
     # libroot holds libc, libm and pthreads. libnetwork: sockets and
     # getifaddrs(). libbsd and libgnu: the BSD and GNU extensions Godot's
     # Unix drivers use (headers in develop/headers/bsd and /gnu, which
     # Haiku's compiler searches by default). libbe: BPath, for
-    # libr5storage. libr5storage: the person's standard folders.
+    # libr5storage, and the window (BApplication, BWindow, BView, BScreen). libr5storage: the person's standard folders.
     env.Append(LIBS=["network", "bsd", "gnu", "be", "r5storage"])
