@@ -141,13 +141,20 @@ public:
 			// With OpenGL the BGLView covers the Godot view, and Haiku sends
 			// the pointer's messages to the view under it. The Godot view
 			// takes them; both views have the same place and size, so the
-			// coordinates are the same.
+			// coordinates are the same. While the Godot view asks for every
+			// pointer event (pointer_events, a captured or confined pointer)
+			// app_server sends it its own copy of each button and move as
+			// well, so the BGLView's copy is dropped: passed on, every move
+			// would count twice.
 			case B_MOUSE_DOWN:
 			case B_MOUSE_UP:
 			case B_MOUSE_MOVED:
 			case B_MOUSE_WHEEL_CHANGED: {
 #if defined(GLES3_ENABLED)
 				if (gl_view != nullptr && p_target == gl_view) {
+					if (pointer_events && p_message->what != B_MOUSE_WHEEL_CHANGED) {
+						return;
+					}
 					p_target = view;
 				}
 #endif
@@ -165,6 +172,8 @@ public:
 	}
 
 	GodotView *view = nullptr;
+	// The view has SetEventMask(B_POINTER_EVENTS) (apply_mouse_mode()).
+	bool pointer_events = false;
 	// The Compatibility renderer's view (OpenGL), over the Godot view; the
 	// thread that has it locked (LockGL()) draws.
 #if defined(GLES3_ENABLED)
@@ -403,11 +412,13 @@ void Window::apply_mouse_mode() {
 	// in its relative mode (HAIKU_SetRelativeMouseMode()).
 	if (grabs_pointer() && IsActive()) {
 		view->SetEventMask(B_POINTER_EVENTS, B_NO_POINTER_HISTORY);
+		pointer_events = true;
 		if (mouse_mode == MOUSE_CAPTURED) {
 			warp_to(view_centre());
 		}
 	} else {
 		view->SetEventMask(0, 0);
+		pointer_events = false;
 	}
 }
 
