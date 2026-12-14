@@ -25,7 +25,9 @@
 #include <GLView.h>
 #endif
 #include <storage/AppFileInfo.h>
+#include <storage/Entry.h>
 #include <storage/File.h>
+#include <storage/Path.h>
 #include <support/Autolock.h>
 #include <support/List.h>
 #include <support/Locker.h>
@@ -46,6 +48,10 @@ static thread_id sAppThread = -1;
 static sem_id sAppReady = -1;
 static volatile bool sAppQuitting = false;
 static volatile status_t sAppStatus = B_NO_INIT;
+// B_APP_ACTIVATED, from the BApplication thread to Godot's main thread
+// (app_pop_activation()).
+static BLocker sAppEventsLock("godot app events");
+static std::deque<bool> sAppActivations;
 
 class Window;
 
@@ -62,6 +68,15 @@ public:
 	}
 
 	virtual bool QuitRequested() override;
+
+	// The registrar sends B_APP_ACTIVATED when one of the program's windows
+	// becomes the active window and the program was not the active one
+	// before, and when another program's window takes over (TRoster::
+	// _AppActivated(), _AppDeactivated()).
+	virtual void AppActivated(bool p_active) override {
+		BAutolock lock(sAppEventsLock);
+		sAppActivations.push_back(p_active);
+	}
 
 	virtual void MessageReceived(BMessage *p_message) override {
 		if (p_message->what == B_KEY_MAP_LOADED) {
@@ -160,6 +175,13 @@ public:
 #endif
 			} break;
 		}
+#if defined(GLES3_ENABLED)
+		// A drop lands on the view under the pointer too: files dropped
+		// on the BGLView go to the Godot view (GodotView::MessageReceived()).
+		if (gl_view != nullptr && p_target == gl_view && p_message->WasDropped()) {
+			p_target = view;
+		}
+#endif
 		BWindow::DispatchMessage(p_message, p_target);
 	}
 
@@ -574,6 +596,23 @@ void GodotView::MessageReceived(BMessage *p_message) {
 			_input_method(p_message);
 			break;
 		default:
+			// Tracker drops files as B_SIMPLE_DATA with "refs", the way
+			// Haiku's own programs take them (StyledEdit, ShowImage).
+			if (p_message->WasDropped() && p_message->HasRef("refs")) {
+				WindowEvent event;
+				event.type = WINDOW_EVENT_DROP_FILES;
+				entry_ref ref;
+				for (int32 i = 0; p_message->FindRef("refs", i, &ref) == B_OK; i++) {
+					BPath path;
+					if (path.SetTo(&ref) == B_OK) {
+						event.files.push_back(path.Path());
+					}
+				}
+				if (!event.files.empty()) {
+					owner->push(event);
+				}
+				break;
+			}
 			BView::MessageReceived(p_message);
 			break;
 	}
@@ -783,6 +822,16 @@ void app_stop() {
 	sAppThread = -1;
 	sAppQuitting = false;
 	keymap_free();
+}
+
+bool app_pop_activation(bool &r_active) {
+	BAutolock lock(sAppEventsLock);
+	if (sAppActivations.empty()) {
+		return false;
+	}
+	r_active = sAppActivations.front();
+	sAppActivations.pop_front();
+	return true;
 }
 
 Window *window_create(const char *p_title, int32_t p_x, int32_t p_y, int32_t p_width, int32_t p_height) {

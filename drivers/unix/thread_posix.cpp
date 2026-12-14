@@ -35,7 +35,7 @@
 #include "core/os/thread.h"
 #include "core/string/ustring.h"
 
-#if defined(PLATFORM_THREAD_OVERRIDE) && defined(__APPLE__)
+#if defined(PLATFORM_THREAD_OVERRIDE) && (defined(__APPLE__) || defined(R5_ENABLED))
 void init_thread_posix() {
 }
 #else
@@ -78,6 +78,6 @@ void init_thread_posix() {
 	Thread::_set_platform_functions({ .set_name = set_name });
 }
 
-#endif // PLATFORM_THREAD_OVERRIDE && __APPLE__
+#endif // PLATFORM_THREAD_OVERRIDE && (__APPLE__ || R5_ENABLED)
 
 #endif // UNIX_ENABLED
