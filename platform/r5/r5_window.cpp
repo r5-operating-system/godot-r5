@@ -19,6 +19,11 @@
 #include <interface/Screen.h>
 #include <interface/View.h>
 #include <interface/Window.h>
+#if defined(GLES3_ENABLED)
+// Mesa's GL Kit header (mesa_devel: develop/headers/os/opengl, on the
+// include path for this file only, r5_gl_include_path).
+#include <GLView.h>
+#endif
 #include <storage/AppFileInfo.h>
 #include <storage/File.h>
 #include <support/Autolock.h>
@@ -133,6 +138,20 @@ public:
 				view->Key(p_message, down);
 				return;
 			}
+			// With OpenGL the BGLView covers the Godot view, and Haiku sends
+			// the pointer's messages to the view under it. The Godot view
+			// takes them; both views have the same place and size, so the
+			// coordinates are the same.
+			case B_MOUSE_DOWN:
+			case B_MOUSE_UP:
+			case B_MOUSE_MOVED:
+			case B_MOUSE_WHEEL_CHANGED: {
+#if defined(GLES3_ENABLED)
+				if (gl_view != nullptr && p_target == gl_view) {
+					p_target = view;
+				}
+#endif
+			} break;
 		}
 		BWindow::DispatchMessage(p_message, p_target);
 	}
@@ -146,6 +165,17 @@ public:
 	}
 
 	GodotView *view = nullptr;
+	// The Compatibility renderer's view (OpenGL), over the Godot view; the
+	// thread that has it locked (LockGL()) draws.
+#if defined(GLES3_ENABLED)
+	BGLView *gl_view = nullptr;
+	thread_id gl_thread = -1;
+	// window_gl_wait_frame(): the screen to wait on, or the clock once the
+	// screen cannot wait for its retrace.
+	BScreen *gl_screen = nullptr;
+	bool gl_retrace_failed = false;
+	bigtime_t gl_last_frame = 0;
+#endif
 
 	BRect saved_frame;
 	bool fullscreen = false;
@@ -358,6 +388,11 @@ void Window::update_cursor() {
 		cursor = system_cursors[cursor_shape];
 	}
 	view->SetViewCursor(cursor);
+#if defined(GLES3_ENABLED)
+	if (gl_view != nullptr) {
+		gl_view->SetViewCursor(cursor);
+	}
+#endif
 }
 
 void Window::apply_mouse_mode() {
@@ -765,6 +800,88 @@ void window_show(Window *p_window) {
 void *window_view(Window *p_window) {
 	return static_cast<BView *>(p_window->view);
 }
+
+#if defined(GLES3_ENABLED)
+bool window_gl_create(Window *p_window) {
+	BAutolock lock(p_window);
+	if (p_window->gl_view != nullptr) {
+		return true;
+	}
+	// Double buffered RGB with depth, as GLTeapot; BGLView makes an EGL
+	// context of OpenGL (not ES) on llvmpipe or Zink (docs/GPU-OPENGL.md).
+	BGLView *gl_view = new BGLView(p_window->view->Bounds(), "godot gl", B_FOLLOW_ALL, B_WILL_DRAW, BGL_RGB | BGL_DOUBLE | BGL_DEPTH);
+	// BGLView has no InitCheck(); without a renderer it has no EGL either.
+	if (gl_view->GetGLProcAddress("glGetString") == nullptr) {
+		delete gl_view;
+		return false;
+	}
+	p_window->view->AddChild(gl_view);
+	p_window->gl_view = gl_view;
+	p_window->update_cursor();
+	return true;
+}
+
+void window_gl_make_current(Window *p_window) {
+	BGLView *gl_view = p_window->gl_view;
+	if (gl_view == nullptr || p_window->gl_thread == find_thread(nullptr)) {
+		return;
+	}
+	gl_view->LockGL();
+	p_window->gl_thread = find_thread(nullptr);
+}
+
+void window_gl_release_current(Window *p_window) {
+	BGLView *gl_view = p_window->gl_view;
+	if (gl_view == nullptr || p_window->gl_thread != find_thread(nullptr)) {
+		return;
+	}
+	p_window->gl_thread = -1;
+	gl_view->UnlockGL();
+}
+
+void window_gl_swap_buffers(Window *p_window) {
+	if (p_window->gl_view != nullptr) {
+		p_window->gl_view->SwapBuffers();
+	}
+}
+
+void window_gl_wait_frame(Window *p_window, float p_refresh_rate) {
+	// R5's Vulkan swapchain waits the same way for FIFO (Mesa,
+	// wsi_common_haiku.cpp, r5_fifo_wait()): the screen's retrace while
+	// its driver has one, else at most one frame per refresh period.
+	const bigtime_t period = bigtime_t(1000000.0f / (p_refresh_rate > 0 ? p_refresh_rate : 60.0f));
+	if (!p_window->gl_retrace_failed) {
+		if (p_window->gl_screen == nullptr) {
+			p_window->gl_screen = new BScreen(p_window);
+		}
+		if (p_window->gl_screen->WaitForRetrace(period) == B_OK) {
+			p_window->gl_last_frame = system_time();
+			return;
+		}
+		p_window->gl_retrace_failed = true;
+		delete p_window->gl_screen;
+		p_window->gl_screen = nullptr;
+	}
+	const bigtime_t now = system_time();
+	if (p_window->gl_last_frame != 0 && now - p_window->gl_last_frame < period) {
+		snooze(period - (now - p_window->gl_last_frame));
+	}
+	p_window->gl_last_frame = system_time();
+}
+
+void window_gl_destroy(Window *p_window) {
+	window_gl_release_current(p_window);
+	delete p_window->gl_screen;
+	p_window->gl_screen = nullptr;
+	BAutolock lock(p_window);
+	if (p_window->gl_view == nullptr) {
+		return;
+	}
+	p_window->gl_view->RemoveSelf();
+	delete p_window->gl_view;
+	p_window->gl_view = nullptr;
+}
+#endif
 
 bool window_pop_event(Window *p_window, WindowEvent &r_event) {
 	return p_window->pop(r_event);

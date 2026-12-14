@@ -104,6 +104,23 @@ void window_destroy(Window *p_window);
 void window_show(Window *p_window);
 // The BView* for vkCreateViewSurfaceRFIVE().
 void *window_view(Window *p_window);
+#if defined(GLES3_ENABLED)
+// OpenGL for Godot's Compatibility renderer: a BGLView over the view, as
+// Haiku's GLTeapot. False when there is no OpenGL (no EGL renderer).
+bool window_gl_create(Window *p_window);
+// Makes the context current on the calling thread (BGLView::LockGL()), and
+// keeps it until window_gl_release_current() on the same thread.
+void window_gl_make_current(Window *p_window);
+void window_gl_release_current(Window *p_window);
+// Shows the frame (BGLView::SwapBuffers()); it does not wait for the screen
+// (r5os #5509).
+void window_gl_swap_buffers(Window *p_window);
+// V-sync for OpenGL: waits for the screen's retrace (BScreen::WaitForRetrace())
+// or, when its driver has none, until one refresh period has passed since
+// the last frame.
+void window_gl_wait_frame(Window *p_window, float p_refresh_rate);
+void window_gl_destroy(Window *p_window);
+#endif
 // Takes the oldest queued event. False when the queue is empty.
 bool window_pop_event(Window *p_window, WindowEvent &r_event);
 

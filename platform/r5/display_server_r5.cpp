@@ -26,6 +26,10 @@
 #endif
 #endif
 
+#if defined(GLES3_ENABLED)
+#include "drivers/gles3/rasterizer_gles3.h"
+#endif
+
 // Godot's own default when a platform does not know the screen's size
 // (DisplayServerX11::screen_get_dpi()).
 static const int kDefaultDpi = 96;
@@ -765,6 +769,11 @@ bool DisplayServerR5::can_any_window_draw() const {
 }
 
 void DisplayServerR5::window_set_vsync_mode(DisplayServerEnums::VSyncMode p_vsync_mode, DisplayServerEnums::WindowID p_window) {
+#if defined(GLES3_ENABLED)
+	if (gl_enabled) {
+		gl_vsync = p_vsync_mode != DisplayServerEnums::VSYNC_DISABLED;
+	}
+#endif
 #if defined(RD_ENABLED)
 	if (rendering_context) {
 		rendering_context->window_set_vsync_mode(p_window, p_vsync_mode);
@@ -773,6 +782,11 @@ void DisplayServerR5::window_set_vsync_mode(DisplayServerEnums::VSyncMode p_vsyn
 }
 
 DisplayServerEnums::VSyncMode DisplayServerR5::window_get_vsync_mode(DisplayServerEnums::WindowID p_window) const {
+#if defined(GLES3_ENABLED)
+	if (gl_enabled) {
+		return gl_vsync ? DisplayServerEnums::VSYNC_ENABLED : DisplayServerEnums::VSYNC_DISABLED;
+	}
+#endif
 #if defined(RD_ENABLED)
 	if (rendering_context) {
 		return rendering_context->window_get_vsync_mode(p_window);
@@ -861,10 +875,43 @@ void DisplayServerR5::process_events() {
 	Input::get_singleton()->flush_buffered_events();
 }
 
+void DisplayServerR5::gl_window_make_current(DisplayServerEnums::WindowID p_window_id) {
+#if defined(GLES3_ENABLED)
+	if (gl_enabled && main_window.window) {
+		r5_platform::window_gl_make_current(main_window.window);
+	}
+#endif
+}
+
+void DisplayServerR5::release_rendering_thread() {
+#if defined(GLES3_ENABLED)
+	if (gl_enabled && main_window.window) {
+		r5_platform::window_gl_release_current(main_window.window);
+	}
+#endif
+}
+
+void DisplayServerR5::swap_buffers() {
+#if defined(GLES3_ENABLED)
+	if (!gl_enabled || !main_window.window) {
+		return;
+	}
+	r5_platform::window_gl_swap_buffers(main_window.window);
+	if (gl_vsync) {
+		// BGLView cannot swap on the screen's retrace yet (#5509); the
+		// frame waits for it here instead.
+		r5_platform::window_gl_wait_frame(main_window.window, screen_get_refresh_rate(window_get_current_screen()));
+	}
+#endif
+}
+
 Vector<String> DisplayServerR5::get_rendering_drivers_func() {
 	Vector<String> drivers;
 #ifdef VULKAN_ENABLED
 	drivers.push_back("vulkan");
+#endif
+#ifdef GLES3_ENABLED
+	drivers.push_back("opengl3");
 #endif
 	drivers.push_back("dummy");
 	return drivers;
@@ -912,15 +959,35 @@ DisplayServerR5::DisplayServerR5(const String &p_rendering_driver, DisplayServer
 		if (rendering_context->initialize() != OK) {
 			memdelete(rendering_context);
 			rendering_context = nullptr;
-			if (rendering_driver == "vulkan") {
-				OS::get_singleton()->alert(
-						"Your video card drivers seem not to support the required Vulkan version.\n\n"
-						"If possible, consider updating your video card drivers or using the OpenGL 3 driver.",
-						"Unable to initialize Vulkan video driver");
+#if defined(GLES3_ENABLED)
+			// As DisplayServerX11: the project may allow OpenGL instead.
+			bool fallback_to_opengl3 = GLOBAL_GET("rendering/rendering_device/fallback_to_opengl3");
+			if (fallback_to_opengl3 && rendering_driver != "opengl3") {
+				WARN_PRINT("Vulkan could not start, switching to OpenGL 3.");
+				rendering_driver = "opengl3";
+				OS::get_singleton()->set_current_rendering_method("gl_compatibility", OS::RENDERING_SOURCE_FALLBACK);
+				OS::get_singleton()->set_current_rendering_driver_name(rendering_driver, OS::RENDERING_SOURCE_FALLBACK);
+			} else
+#endif
+			{
+				if (rendering_driver == "vulkan") {
+					OS::get_singleton()->alert(
+							"Your video card drivers seem not to support the required Vulkan version.\n\n"
+							"If possible, consider updating your video card drivers or using the OpenGL 3 driver.",
+							"Unable to initialize Vulkan video driver");
+				}
+				r_error = ERR_CANT_CREATE;
+				ERR_FAIL_MSG(vformat("Could not initialize %s.", rendering_driver));
 			}
-			r_error = ERR_CANT_CREATE;
-			ERR_FAIL_MSG(vformat("Could not initialize %s.", rendering_driver));
 		}
+		driver_found = true;
+	}
+#endif
+
+#if defined(GLES3_ENABLED)
+	if (rendering_driver == "opengl3") {
+		// The OpenGL context comes with the window (window_gl_create()).
+		gl_enabled = true;
 		driver_found = true;
 	}
 #endif
@@ -1000,6 +1067,20 @@ DisplayServerR5::DisplayServerR5(const String &p_rendering_driver, DisplayServer
 	}
 #endif
 
+#if defined(GLES3_ENABLED)
+	if (gl_enabled) {
+		if (!r5_platform::window_gl_create(main_window.window)) {
+			r_error = ERR_UNAVAILABLE;
+			OS::get_singleton()->alert("OpenGL could not start (no EGL renderer).", "Unable to initialize OpenGL video driver");
+			ERR_FAIL_MSG("Could not initialize OpenGL.");
+		}
+		r5_platform::window_gl_make_current(main_window.window);
+		gl_vsync = p_vsync_mode != DisplayServerEnums::VSYNC_DISABLED;
+		// Desktop OpenGL, not ES (BGLView binds EGL_OPENGL_API).
+		RasterizerGLES3::make_current(true);
+	}
+#endif
+
 	window_set_mode(p_mode);
 
 	r_error = OK;
@@ -1027,6 +1108,11 @@ DisplayServerR5::~DisplayServerR5() {
 	}
 #endif
 
+#if defined(GLES3_ENABLED)
+	if (gl_enabled && main_window.window) {
+		r5_platform::window_gl_destroy(main_window.window);
+	}
+#endif
 	if (main_window.window) {
 		r5_platform::window_destroy(main_window.window);
 		main_window.window = nullptr;
