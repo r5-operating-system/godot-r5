@@ -1687,11 +1687,17 @@ DisplayServerR5::~DisplayServerR5() {
 		r5_platform::window_gl_destroy(windows[DisplayServerEnums::MAIN_WINDOW_ID].window);
 	}
 #endif
-	// The children before their parents leave their subsets.
+	// The children before their parents, so a child leaves its parent's
+	// subset first. A transient child is always made after its parent, and
+	// the HashMap keeps insertion order, so newest first does that.
+	Vector<DisplayServerEnums::WindowID> sub_windows;
 	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
 		if (E.key != DisplayServerEnums::MAIN_WINDOW_ID) {
-			r5_platform::window_destroy(E.value.window);
+			sub_windows.push_back(E.key);
 		}
+	}
+	for (int i = sub_windows.size() - 1; i >= 0; i--) {
+		r5_platform::window_destroy(windows[sub_windows[i]].window);
 	}
 	if (windows.has(DisplayServerEnums::MAIN_WINDOW_ID)) {
 		r5_platform::window_destroy(windows[DisplayServerEnums::MAIN_WINDOW_ID].window);

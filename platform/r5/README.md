@@ -17,7 +17,7 @@ Step G3: sound and the microphone.
 
 Step G5: the Compatibility renderer (OpenGL).
 
-Step E1: the editor and the project manager with their own windows: each Godot window is a `BWindow`. `shell_open()`, the Trash, the system fonts, light or dark, and Haiku's Terminal for "Open in Terminal". QEMU round 2: the windows, popups, fonts and theme work; the project manager and the editor draw completely.
+Step E1: the editor and the project manager with their own windows: each Godot window is a `BWindow`. `shell_open()`, the Trash, the system fonts, light or dark, and Haiku's Terminal for "Open in Terminal". QEMU round 6: E0 and E1 pass; the windows, popups, fonts, theme, Trash and `shell_open()` work, and the project manager and the editor start without errors or warnings.
 
 Step E0: the editor builds (`target=editor`) and imports and exports a project headless. Threads get a 1 MiB stack, files dropped from Tracker reach Godot, and Godot hears when the program becomes the active one.
 
@@ -78,7 +78,7 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 
 ## The program and its threads
 
-- `shell_open()` runs Haiku's `open` (a path or `file://` URL opens with the file's preferred program, a folder in Tracker; another URL with the program for its scheme), as the Linux port runs `xdg-open`. `move_to_trash()` runs Haiku's `trash`, which writes the original place, so Tracker can put it back. Both run by their full path in the system's bin folder (`B_SYSTEM_BIN_DIRECTORY`). A failure says whether the command could not be started or what it exited with.
+- `shell_open()` runs Haiku's `open` (a path or `file://` URL opens with the file's preferred program, a folder in Tracker; another URL with the program for its scheme), as the Linux port runs `xdg-open`. `move_to_trash()` runs Haiku's `trash`, which writes the original place, so Tracker can put it back. Both run by their full path in the system's bin folder (`B_SYSTEM_BIN_DIRECTORY`). `move_to_trash()` takes only an absolute path, and `shell_open()` refuses a target that starts with `-`: `trash` reads `--empty`, `--list` and `--restore` as its first argument, and neither command knows `--`. A failure says whether the command could not be started or what it exited with.
 - `PATH`: Haiku's `execvp()` has no default when `PATH` is not set, so a program started without it (a launch_daemon job, and on R5 for now Tracker and Deskbar, r5os issue #5530) could not start a command by its bare name. `OS_R5::initialize()` then sets the `PATH` that `/system/boot/SetupEnvironment` gives a desktop session, built with `find_directory()` and without `.`.
 - Keeping the screen on: Haiku and R5 have no call for a program to hold off the screen saver (r5os issue #5531), so `screen_set_keep_on()` is a quiet no-op and `screen_is_kept_on()` is false, as in the web and headless display servers.
 - Upstream fix in `editor/editor_log.cpp`: an error or warning that reaches the Output panel before its first theme change added a null icon (`Condition "p_image.is_null()"` from `RichTextLabel::add_image()`). The icon is now skipped until the theme sets it. To be offered to Godot.
@@ -112,7 +112,8 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 | `thirdparty/libogg/ogg/os_types.h` | The Haiku case uses `int16_t` … `uint64_t` from `stdint.h` | It said `long long`, but on x86_64 Haiku `int64_t` is `long`, and Godot's Theora code passes `int64_t*`. Recorded as `thirdparty/libogg/patches/0001-r5-haiku-stdint-types.patch` |
 | `thirdparty/README.md` | Lists both patches | Godot's rule for third-party patches |
 | `drivers/gl_context/SCsub` | `r5` in the list of platforms that build glad's `gl.c` with `GLAD_ENABLED` | The Compatibility renderer loads OpenGL through glad (step G5) |
-| `editor/docks/filesystem_dock.cpp` | Under `R5_ENABLED`, "Open in Terminal" starts Haiku's Terminal (`/boot/system/apps/Terminal -w <folder>`) when no terminal is set | Godot knows only the Linux, macOS and Windows terminals |
+| `editor/docks/filesystem_dock.cpp` | Under `R5_ENABLED`, "Open in Terminal" starts Haiku's Terminal (`Terminal -w <folder>`, found through `PATH`) when no terminal is set | Godot knows only the Linux, macOS and Windows terminals |
+| `editor/editor_log.cpp` | The error and warning icon is added only when it is set | A message that reaches the Output panel before the first theme change added a null icon (`Condition "p_image.is_null()"`); an upstream bug, to be offered to Godot |
 | `drivers/unix/thread_posix.cpp` | Its empty `init_thread_posix()` also for `R5_ENABLED` with `PLATFORM_THREAD_OVERRIDE`, not only for Apple | R5 has its own `Thread` (step E0); Godot's POSIX one would set functions on a class that has none |
 
 ## Licence
