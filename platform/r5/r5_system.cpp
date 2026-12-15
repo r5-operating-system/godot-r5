@@ -18,6 +18,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 static bool _copy_path(const char *p_path, char *p_buffer, size_t p_size) {
 	if (p_path == nullptr || p_size == 0) {
@@ -248,7 +249,10 @@ int32_t r5_platform_spawn(const char *const *p_argv, bool p_own_group, int *r_gr
 }
 
 void *r5_platform_hold_screen_on(const char *p_reason) {
-	BPowerKit::BPowerHold *hold = new BPowerKit::BPowerHold(B_HOLD_DISPLAY_ON, p_reason);
+	BPowerKit::BPowerHold *hold = new (std::nothrow) BPowerKit::BPowerHold(B_HOLD_DISPLAY_ON, p_reason);
+	if (hold == nullptr) {
+		return nullptr;
+	}
 	if (hold->InitCheck() != B_OK) {
 		delete hold;
 		return nullptr;
