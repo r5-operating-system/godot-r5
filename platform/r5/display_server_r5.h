@@ -119,6 +119,17 @@ class DisplayServerR5 : public DisplayServer {
 	DisplayServerEnums::WindowID _create_window(DisplayServerEnums::WindowMode p_mode, DisplayServerEnums::VSyncMode p_vsync_mode, uint32_t p_flags, const Rect2i &p_rect, Error &r_error);
 	DisplayServerEnums::WindowID _get_focused_window_or_popup() const;
 	void _process_window_events(DisplayServerEnums::WindowID p_window);
+	void _handle_window_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event);
+	// force_process_and_drop_events(): while the game stands at a breakpoint
+	// the debugger empties the queues; input is thrown away, and the window
+	// state (place, focus, close, minimised, shown) waits in held_events
+	// until the game runs again.
+	bool drop_events = false;
+	struct HeldEvent {
+		DisplayServerEnums::WindowID window = DisplayServerEnums::INVALID_WINDOW_ID;
+		r5_platform::WindowEvent event;
+	};
+	Vector<HeldEvent> held_events;
 
 	bool mouse_process_popups();
 	void popup_open(DisplayServerEnums::WindowID p_window);
@@ -244,6 +255,7 @@ public:
 	virtual int64_t window_get_native_handle(DisplayServerEnums::HandleType p_handle_type, DisplayServerEnums::WindowID p_window = DisplayServerEnums::MAIN_WINDOW_ID) const override;
 
 	virtual void process_events() override;
+	virtual void force_process_and_drop_events() override;
 
 	virtual void gl_window_make_current(DisplayServerEnums::WindowID p_window_id) override;
 	virtual void release_rendering_thread() override;

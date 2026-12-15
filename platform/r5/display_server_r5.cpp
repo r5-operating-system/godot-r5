@@ -14,6 +14,7 @@
 #include "core/os/main_loop.h"
 #include "core/templates/local_vector.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
 #include "servers/display/accessibility_server.h"
 #include "servers/display/native_menu.h"
 #include "servers/rendering/dummy/rasterizer_dummy.h"
@@ -1314,11 +1315,58 @@ int64_t DisplayServerR5::window_get_native_handle(DisplayServerEnums::HandleType
 }
 
 void DisplayServerR5::process_events() {
+	if (drop_events) {
+		// Called from force_process_and_drop_events(): only empty the
+		// queues; nothing reaches the game.
+		bool dropped_input = false;
+		const Vector<DisplayServerEnums::WindowID> ids = get_window_list();
+		for (const DisplayServerEnums::WindowID id : ids) {
+			r5_platform::WindowEvent event;
+			while (windows.has(id) && r5_platform::window_pop_event(windows[id].window, event)) {
+				switch (event.type) {
+					case r5_platform::WINDOW_EVENT_RECT:
+					case r5_platform::WINDOW_EVENT_FOCUS_IN:
+					case r5_platform::WINDOW_EVENT_FOCUS_OUT:
+					case r5_platform::WINDOW_EVENT_CLOSE_REQUEST:
+					case r5_platform::WINDOW_EVENT_MINIMIZED:
+					case r5_platform::WINDOW_EVENT_VISIBLE: {
+						HeldEvent held;
+						held.window = id;
+						held.event = event;
+						held_events.push_back(held);
+					} break;
+					default: {
+						dropped_input = true;
+					} break;
+				}
+			}
+		}
+		if (dropped_input) {
+			// A key or button let go while the game stood still would
+			// otherwise stay down when it runs again.
+			Input::get_singleton()->release_pressed_events();
+			last_button_state = MouseButtonMask::NONE;
+		}
+		return;
+	}
+
 	if (r5_platform::app_pop_colors_changed() && system_theme_changed.is_valid()) {
 		system_theme_changed.call();
 	}
 
 	mouse_process_popups();
+
+	if (!held_events.is_empty()) {
+		// The window state that came in while the game stood at a
+		// breakpoint, in the order it came.
+		const Vector<HeldEvent> held = held_events;
+		held_events.clear();
+		for (const HeldEvent &E : held) {
+			if (windows.has(E.window)) {
+				_handle_window_event(E.window, E.event);
+			}
+		}
+	}
 
 	// A callback may open or close windows: go by a copy of the list.
 	const Vector<DisplayServerEnums::WindowID> ids = get_window_list();
@@ -1328,6 +1376,18 @@ void DisplayServerR5::process_events() {
 	_update_app_focus();
 
 	Input::get_singleton()->flush_buffered_events();
+}
+
+// The game's main thread at a breakpoint (RemoteDebugger::debug()), as in
+// DisplayServerWindows. A BWindow keeps its own thread, so the window still
+// draws and answers app_server; this only keeps the clicks and keys made
+// meanwhile from all arriving at once when the game runs again.
+void DisplayServerR5::force_process_and_drop_events() {
+	ERR_FAIL_COND(!Thread::is_main_thread());
+
+	drop_events = true;
+	process_events();
+	drop_events = false;
 }
 
 // The program is the active one while one of its windows is the active
@@ -1383,88 +1443,92 @@ void DisplayServerR5::_update_app_focus() {
 void DisplayServerR5::_process_window_events(DisplayServerEnums::WindowID p_window) {
 	r5_platform::WindowEvent event;
 	while (windows.has(p_window) && r5_platform::window_pop_event(windows[p_window].window, event)) {
-		WindowData &wd = windows[p_window];
-		switch (event.type) {
-			case r5_platform::WINDOW_EVENT_RECT: {
-				_update_window_rect(p_window, Rect2i(event.x, event.y, event.width, event.height));
-			} break;
-			case r5_platform::WINDOW_EVENT_FOCUS_IN: {
-				wd.focused = true;
-				last_focused_window = p_window;
-				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_FOCUS_IN);
-			} break;
-			case r5_platform::WINDOW_EVENT_FOCUS_OUT: {
-				wd.focused = false;
-				// Keys and buttons held when another window took over
-				// would never be let go (DisplayServerX11, FocusOut).
-				Input::get_singleton()->release_pressed_events();
-				last_button_state = MouseButtonMask::NONE;
-				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_FOCUS_OUT);
-			} break;
-			case r5_platform::WINDOW_EVENT_KEY: {
-				_key_event(p_window, event);
-			} break;
-			case r5_platform::WINDOW_EVENT_MOUSE_MOTION: {
-				_mouse_motion_event(p_window, event);
-			} break;
-			case r5_platform::WINDOW_EVENT_MOUSE_BUTTON: {
-				_mouse_button_event(p_window, event);
-			} break;
-			case r5_platform::WINDOW_EVENT_MOUSE_WHEEL: {
-				_mouse_wheel_event(p_window, event);
-			} break;
-			case r5_platform::WINDOW_EVENT_MOUSE_ENTER: {
-				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_MOUSE_ENTER);
-			} break;
-			case r5_platform::WINDOW_EVENT_MOUSE_EXIT: {
-				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_MOUSE_EXIT);
-			} break;
-			case r5_platform::WINDOW_EVENT_IME_UPDATE: {
-				const String text = String::utf8(event.text.data(), event.text.size());
-				const Vector2i selection(event.selection_start, event.selection_length);
-				if (text != ime_text || selection != ime_selection) {
-					ime_text = text;
-					ime_selection = selection;
-					OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_OS_IME_UPDATE);
-				}
-			} break;
-			case r5_platform::WINDOW_EVENT_IME_COMMIT: {
-				_ime_commit(p_window, String::utf8(event.text.data(), event.text.size()));
-			} break;
-			case r5_platform::WINDOW_EVENT_CLOSE_REQUEST: {
-				_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
-			} break;
-			case r5_platform::WINDOW_EVENT_DROP_FILES: {
-				// A copy: the callback may close the window.
-				const Callable callback = wd.drop_files_callback;
-				if (!callback.is_valid()) {
-					break;
-				}
-				Vector<String> files;
-				for (const std::string &file : event.files) {
-					files.push_back(String::utf8(file.data(), file.size()));
-				}
-				// As DisplayServerX11 calls it.
-				Variant v_files = files;
-				const Variant *v_args[1] = { &v_files };
-				Variant ret;
-				Callable::CallError ce;
-				callback.callp((const Variant **)&v_args, 1, ret, ce);
-				if (ce.error != Callable::CallError::CALL_OK) {
-					ERR_PRINT(vformat("Failed to execute drop files callback: %s.", Variant::get_callable_error_text(callback, v_args, 1, ce)));
-				}
-			} break;
-			case r5_platform::WINDOW_EVENT_MINIMIZED: {
-				wd.minimized = event.flag;
-				if (!event.flag && wd.mode == DisplayServerEnums::WINDOW_MODE_MINIMIZED) {
-					// Restored from the Deskbar: the mode before is no longer known.
-					wd.mode = DisplayServerEnums::WINDOW_MODE_WINDOWED;
-				}
-			} break;
-			case r5_platform::WINDOW_EVENT_VISIBLE: {
-				wd.visible = event.flag;
-			} break;
-		}
+		_handle_window_event(p_window, event);
+	}
+}
+
+void DisplayServerR5::_handle_window_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event) {
+	WindowData &wd = windows[p_window];
+	switch (p_event.type) {
+		case r5_platform::WINDOW_EVENT_RECT: {
+			_update_window_rect(p_window, Rect2i(p_event.x, p_event.y, p_event.width, p_event.height));
+		} break;
+		case r5_platform::WINDOW_EVENT_FOCUS_IN: {
+			wd.focused = true;
+			last_focused_window = p_window;
+			_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_FOCUS_IN);
+		} break;
+		case r5_platform::WINDOW_EVENT_FOCUS_OUT: {
+			wd.focused = false;
+			// Keys and buttons held when another window took over
+			// would never be let go (DisplayServerX11, FocusOut).
+			Input::get_singleton()->release_pressed_events();
+			last_button_state = MouseButtonMask::NONE;
+			_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_FOCUS_OUT);
+		} break;
+		case r5_platform::WINDOW_EVENT_KEY: {
+			_key_event(p_window, event);
+		} break;
+		case r5_platform::WINDOW_EVENT_MOUSE_MOTION: {
+			_mouse_motion_event(p_window, event);
+		} break;
+		case r5_platform::WINDOW_EVENT_MOUSE_BUTTON: {
+			_mouse_button_event(p_window, event);
+		} break;
+		case r5_platform::WINDOW_EVENT_MOUSE_WHEEL: {
+			_mouse_wheel_event(p_window, event);
+		} break;
+		case r5_platform::WINDOW_EVENT_MOUSE_ENTER: {
+			_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_MOUSE_ENTER);
+		} break;
+		case r5_platform::WINDOW_EVENT_MOUSE_EXIT: {
+			_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_MOUSE_EXIT);
+		} break;
+		case r5_platform::WINDOW_EVENT_IME_UPDATE: {
+			const String text = String::utf8(p_event.text.data(), p_event.text.size());
+			const Vector2i selection(p_event.selection_start, p_event.selection_length);
+			if (text != ime_text || selection != ime_selection) {
+				ime_text = text;
+				ime_selection = selection;
+				OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_OS_IME_UPDATE);
+			}
+		} break;
+		case r5_platform::WINDOW_EVENT_IME_COMMIT: {
+			_ime_commit(p_window, String::utf8(p_event.text.data(), p_event.text.size()));
+		} break;
+		case r5_platform::WINDOW_EVENT_CLOSE_REQUEST: {
+			_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_CLOSE_REQUEST);
+		} break;
+		case r5_platform::WINDOW_EVENT_DROP_FILES: {
+			// A copy: the callback may close the window.
+			const Callable callback = wd.drop_files_callback;
+			if (!callback.is_valid()) {
+				break;
+			}
+			Vector<String> files;
+			for (const std::string &file : p_event.files) {
+				files.push_back(String::utf8(file.data(), file.size()));
+			}
+			// As DisplayServerX11 calls it.
+			Variant v_files = files;
+			const Variant *v_args[1] = { &v_files };
+			Variant ret;
+			Callable::CallError ce;
+			callback.callp((const Variant **)&v_args, 1, ret, ce);
+			if (ce.error != Callable::CallError::CALL_OK) {
+				ERR_PRINT(vformat("Failed to execute drop files callback: %s.", Variant::get_callable_error_text(callback, v_args, 1, ce)));
+			}
+		} break;
+		case r5_platform::WINDOW_EVENT_MINIMIZED: {
+			wd.minimized = p_event.flag;
+			if (!p_event.flag && wd.mode == DisplayServerEnums::WINDOW_MODE_MINIMIZED) {
+				// Restored from the Deskbar: the mode before is no longer known.
+				wd.mode = DisplayServerEnums::WINDOW_MODE_WINDOWED;
+			}
+		} break;
+		case r5_platform::WINDOW_EVENT_VISIBLE: {
+			wd.visible = p_event.flag;
+		} break;
 	}
 }
 
