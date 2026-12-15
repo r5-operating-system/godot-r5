@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/os/mutex.h"
 #include "servers/rendering/rendering_device.h"
 
 // Helper class for automatically deferring compilation of a pipeline to a background task.
@@ -56,6 +57,17 @@ protected:
 	RID pipeline;
 	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 
+	// R5: on a device that runs on the CPU (Lavapipe), a pipeline is built
+	// when it is first used instead of in the background at start. The
+	// driver keeps each built pipeline's shader code in RAM, and most
+	// effects (FSR, volumetric fog, GI, bokeh, particles) are never used
+	// by the editor or a simple game: on Lavapipe they held about 180 MiB
+	// (#5534). The first use waits for the build, as get_rid() already
+	// does while the background build runs.
+	CreationParameters first_use;
+	bool waits_for_first_use = false;
+	static inline BinaryMutex first_use_mutex;
+
 	void _create(const CreationParameters &c) {
 		if (c.is_compute) {
 			pipeline = RD::get_singleton()->compute_pipeline_create(c.shader, c.specialization_constants);
@@ -66,6 +78,12 @@ protected:
 
 	void _start(const CreationParameters &c) {
 		free();
+		if (RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU) {
+			MutexLock lock(first_use_mutex);
+			first_use = c;
+			waits_for_first_use = true;
+			return;
+		}
 		task = WorkerThreadPool::get_singleton()->add_template_task(this, &PipelineDeferredRD::_create, c, true, "PipelineCompilation");
 	}
 
@@ -114,11 +132,24 @@ public:
 
 	RID get_rid() {
 		_wait();
+		if (unlikely(waits_for_first_use)) {
+			MutexLock lock(first_use_mutex);
+			if (waits_for_first_use) {
+				_create(first_use);
+				first_use = CreationParameters();
+				waits_for_first_use = false;
+			}
+		}
 		return pipeline;
 	}
 
 	void free() {
 		_wait();
+		{
+			MutexLock lock(first_use_mutex);
+			first_use = CreationParameters();
+			waits_for_first_use = false;
+		}
 
 		if (pipeline.is_valid()) {
 #ifdef DEV_ENABLED
