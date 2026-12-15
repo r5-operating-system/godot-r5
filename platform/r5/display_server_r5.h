@@ -200,6 +200,11 @@ public:
 	virtual void window_set_drop_files_callback(const Callable &p_callable, DisplayServerEnums::WindowID p_window = DisplayServerEnums::MAIN_WINDOW_ID) override;
 
 	virtual void window_set_title(const String &p_title, DisplayServerEnums::WindowID p_window = DisplayServerEnums::MAIN_WINDOW_ID) override;
+	// Haiku and R5 have no call for a program to hold off the screen saver
+	// (r5os issue #5531); a quiet no-op, like the web
+	// and headless display servers.
+	virtual void screen_set_keep_on(bool p_enable) override {}
+	virtual bool screen_is_kept_on() const override { return false; }
 	virtual void window_set_mouse_passthrough(const Vector<Vector2> &p_region, DisplayServerEnums::WindowID p_window = DisplayServerEnums::MAIN_WINDOW_ID) override;
 
 	virtual int window_get_current_screen(DisplayServerEnums::WindowID p_window = DisplayServerEnums::MAIN_WINDOW_ID) const override;
