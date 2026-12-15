@@ -19,6 +19,8 @@ Step G5: the Compatibility renderer (OpenGL).
 
 Step E1: the editor and the project manager with their own windows: each Godot window is a `BWindow`. `shell_open()`, the Trash, the system fonts, light or dark, and Haiku's Terminal for "Open in Terminal". QEMU round 6: E0 and E1 pass; the windows, popups, fonts, theme, Trash and `shell_open()` work, and the project manager and the editor start without errors or warnings.
 
+Step E2: Play runs the project as a second program in its own window, with the debugger; Stop ends it. Not yet tested in QEMU.
+
 Step E0: the editor builds (`target=editor`) and imports and exports a project headless. Threads get a 1 MiB stack, files dropped from Tracker reach Godot, and Godot hears when the program becomes the active one.
 
 ## Build
@@ -87,6 +89,8 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 - Light or dark comes from the panel background (`ui_color(B_PANEL_BACKGROUND_COLOR)`), the accent colour from the control highlight; `B_COLORS_UPDATED` tells Godot when they change.
 
 - The program is the active one while one of its windows is the active window (`BWindow::WindowActivated()`), as `DisplayServerX11` decides it from its windows. Godot gets `NOTIFICATION_APPLICATION_FOCUS_IN` and `_OUT` once per change, as from `WM_ACTIVATEAPP` on Windows; the focus going from one Godot window to another is not a change (100 ms grace). The editor rescans its files then; a game may pause. `BApplication::AppActivated()` was the first way (step E0), but in QEMU Godot heard no `B_APP_ACTIVATED`.
+- Play and Stop: the editor starts the project with its own binary (`OS::create_instance()`: `fork()`, `setsid()`, `execvp()`) and ends it with `SIGKILL`, waiting for it, as on Linux. The game cannot run inside the editor: app_server cannot put another program's window in a window (no `FEATURE_WINDOW_EMBEDDING`), so the Game view says embedding is not available, as on Android.
+- At a breakpoint the game's main thread waits in the debugger and calls `force_process_and_drop_events()`, as on Windows. A `BWindow` has its own thread, so the window keeps drawing and answering app_server; the clicks and keys made meanwhile are thrown away (held keys and buttons are let go), and the window's place, focus, close, minimise and show events wait until the game runs again.
 - Files dropped from Tracker arrive as a dropped message with `refs` (`B_SIMPLE_DATA`), the way Haiku's own programs take them; their paths go to the window's drop-files callback. With OpenGL a drop on the `BGLView` goes to the Godot view.
 - Godot's `Thread` is the R5 one (`platform_thread.h`, `thread_r5.cpp`, `PLATFORM_THREAD_OVERRIDE`): Apple's `drivers/apple/thread_apple.cpp` without its QoS classes. A new thread on Haiku gets 256 KiB of stack (`USER_STACK_SIZE`); Godot's get 1 MiB, 2 MiB in a build without optimisation, as on Apple, where Godot found 512 KiB too small for SPIRV-Cross.
 
