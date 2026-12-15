@@ -17,6 +17,7 @@ class EditorExportPlatformR5 : public EditorExportPlatformPC {
 	Ref<ImageTexture> run_icon;
 	Ref<ImageTexture> stop_icon;
 	ProcessID run_pid = 0;
+	String run_dir;
 	int menu_options = 0;
 
 	String _find_template(const String &p_file_name, String *r_error) const;
@@ -24,12 +25,14 @@ class EditorExportPlatformR5 : public EditorExportPlatformPC {
 	bool _make_package_info(const Ref<EditorExportPreset> &p_preset, R5HpkgWriter::PackageInfo &r_info, String &r_error) const;
 	String _app_name(const Ref<EditorExportPreset> &p_preset) const;
 	String _signature(const Ref<EditorExportPreset> &p_preset) const;
+	String _package_name(const Ref<EditorExportPreset> &p_preset, String &r_error) const;
 	String _version(const Ref<EditorExportPreset> &p_preset) const;
 	Error _export_package(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags);
 	Error _add_folder(R5HpkgWriter &p_writer, int p_parent, const String &p_folder, const String &p_executable, int *r_executable);
-	void _add_app_attributes(R5HpkgWriter &p_writer, int p_entry, const Ref<EditorExportPreset> &p_preset);
+	Error _add_app_attributes(R5HpkgWriter &p_writer, int p_entry, const Ref<EditorExportPreset> &p_preset);
 
 	static bool _is_elf(const String &p_path);
+	static bool _installed(const String &p_name);
 
 public:
 	virtual void get_export_options(List<ExportOption> *r_options) const override;
