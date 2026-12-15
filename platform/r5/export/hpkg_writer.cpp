@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Copyright 2026 R5 Operating System Contributors */
+/* SPDX-FileCopyrightText: 2026 R5 Operating System Contributors */
 
 #include "hpkg_writer.h"
 
@@ -765,9 +765,8 @@ Error R5HpkgWriter::finish(const PackageInfo &p_info) {
 		DirAccess::remove_absolute(part_path);
 		return _fail(ERR_FILE_CANT_WRITE, vformat("Could not write \"%s\".", part_path));
 	}
-	if (FileAccess::exists(path)) {
-		DirAccess::remove_absolute(path);
-	}
+	// rename() puts the new package in the old one's place in one step, so a
+	// failed rename leaves the older package as it was.
 	if (DirAccess::rename_absolute(part_path, path) != OK) {
 		DirAccess::remove_absolute(part_path);
 		return _fail(ERR_FILE_CANT_WRITE, vformat("Could not rename \"%s\" to \"%s\".", part_path, path));
