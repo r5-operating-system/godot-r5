@@ -12,7 +12,9 @@
 #include <R5Storage.h>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 
@@ -159,4 +161,83 @@ bool r5_platform_default_path(char *p_buffer, size_t p_size) {
 		append(which);
 	}
 	return length > 0;
+}
+
+// libroot's __look_up_in_path() (src/system/libroot/os/image.cpp), which is
+// private: the first regular, executable file of that name in PATH.
+static status_t _look_up_in_path(const char *p_file, char *r_path) {
+	const char *paths = getenv("PATH");
+	if (paths == nullptr) {
+		return B_ENTRY_NOT_FOUND;
+	}
+	const size_t file_length = strlen(p_file);
+	const char *end = paths - 1;
+	while (end != nullptr) {
+		paths = end + 1;
+		end = strchr(paths, ':');
+		const size_t length = end ? size_t(end - paths) : strlen(paths);
+		if (length == 0 || length + 1 + file_length >= B_PATH_NAME_LENGTH) {
+			continue;
+		}
+		char path[B_PATH_NAME_LENGTH];
+		memcpy(path, paths, length);
+		path[length] = '\0';
+		if (path[length - 1] != '/') {
+			strcat(path, "/");
+		}
+		strcat(path, p_file);
+		struct stat st;
+		if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+			continue;
+		}
+		if (access(path, X_OK) == 0) {
+			strlcpy(r_path, path, B_PATH_NAME_LENGTH);
+			return B_OK;
+		}
+	}
+	return B_ENTRY_NOT_FOUND;
+}
+
+int32_t r5_platform_spawn(const char *const *p_argv, bool p_own_group, int *r_group_error) {
+	*r_group_error = 0;
+	if (p_argv == nullptr || p_argv[0] == nullptr) {
+		return B_BAD_VALUE;
+	}
+	char path[B_PATH_NAME_LENGTH];
+	if (strchr(p_argv[0], '/') != nullptr) {
+		if (strlcpy(path, p_argv[0], sizeof(path)) >= sizeof(path)) {
+			return B_NAME_TOO_LONG;
+		}
+	} else {
+		const status_t status = _look_up_in_path(p_argv[0], path);
+		if (status != B_OK) {
+			return status;
+		}
+	}
+
+	int32 count = 0;
+	while (p_argv[count] != nullptr) {
+		count++;
+	}
+	// load_image() loads argv[0].
+	const char **args = new const char *[count + 1];
+	args[0] = path;
+	for (int32 i = 1; i <= count; i++) {
+		args[i] = p_argv[i];
+	}
+	const thread_id team = load_image(count, args, const_cast<const char **>(environ));
+	delete[] args;
+	if (team < 0) {
+		return team;
+	}
+	// The team's main thread has the team's id, and waits until resumed.
+	if (p_own_group && setpgid(team, team) != 0) {
+		*r_group_error = errno;
+	}
+	const status_t status = resume_thread(team);
+	if (status != B_OK) {
+		kill_thread(team);
+		return status;
+	}
+	return team;
 }

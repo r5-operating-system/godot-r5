@@ -1325,15 +1325,19 @@ void DisplayServerR5::process_events() {
 			while (windows.has(id) && r5_platform::window_pop_event(windows[id].window, event)) {
 				switch (event.type) {
 					case r5_platform::WINDOW_EVENT_RECT:
+					case r5_platform::WINDOW_EVENT_MOUSE_ENTER:
+					case r5_platform::WINDOW_EVENT_MOUSE_EXIT: {
+						// Only the last place, and whether the pointer is
+						// over the window now: a window dragged or resized
+						// during the breakpoint sends hundreds of places.
+						_hold_window_event(id, event, true);
+					} break;
 					case r5_platform::WINDOW_EVENT_FOCUS_IN:
 					case r5_platform::WINDOW_EVENT_FOCUS_OUT:
 					case r5_platform::WINDOW_EVENT_CLOSE_REQUEST:
 					case r5_platform::WINDOW_EVENT_MINIMIZED:
 					case r5_platform::WINDOW_EVENT_VISIBLE: {
-						HeldEvent held;
-						held.window = id;
-						held.event = event;
-						held_events.push_back(held);
+						_hold_window_event(id, event, false);
 					} break;
 					default: {
 						dropped_input = true;
@@ -1376,6 +1380,30 @@ void DisplayServerR5::process_events() {
 	_update_app_focus();
 
 	Input::get_singleton()->flush_buffered_events();
+}
+
+// A window event that came while the game stood at a breakpoint, for
+// process_events() once it runs again. p_last_only: an earlier event of the
+// same kind for that window is replaced (the place; the pointer entering or
+// leaving).
+void DisplayServerR5::_hold_window_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event, bool p_last_only) {
+	if (p_last_only) {
+		const bool hover = p_event.type == r5_platform::WINDOW_EVENT_MOUSE_ENTER || p_event.type == r5_platform::WINDOW_EVENT_MOUSE_EXIT;
+		for (int i = held_events.size() - 1; i >= 0; i--) {
+			const HeldEvent &E = held_events[i];
+			if (E.window != p_window) {
+				continue;
+			}
+			const bool E_hover = E.event.type == r5_platform::WINDOW_EVENT_MOUSE_ENTER || E.event.type == r5_platform::WINDOW_EVENT_MOUSE_EXIT;
+			if (hover ? E_hover : E.event.type == p_event.type) {
+				held_events.remove_at(i);
+			}
+		}
+	}
+	HeldEvent held;
+	held.window = p_window;
+	held.event = p_event;
+	held_events.push_back(held);
 }
 
 // The game's main thread at a breakpoint (RemoteDebugger::debug()), as in

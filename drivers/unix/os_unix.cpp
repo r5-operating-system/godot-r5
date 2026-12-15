@@ -81,8 +81,10 @@
 #include <unistd.h>
 
 #if defined(R5_ENABLED)
+#include "core/os/mutex.h"
+#include "platform/r5/r5_system.h"
+
 #include <fcntl.h>
-#include <spawn.h>
 
 #include <cstring>
 #endif
@@ -682,41 +684,54 @@ PackedByteArray OS_Unix::string_to_multibyte(const String &p_encoding, const Str
 #if defined(R5_ENABLED)
 // R5: Haiku commits memory without overcommit, so fork() of a big program
 // (the editor with Lavapipe holds about 2 GB) asks for a second copy of all
-// of it until exec(), and a machine with 4 GB runs out. posix_spawnp()
-// without file actions or attributes starts the program with load_image()
-// instead and copies nothing (Haiku libroot, posix/spawn.cpp,
-// do_posix_spawn()); with either it falls back to vfork(), which is fork()
-// on Haiku. It searches PATH as execvp() does. A program started with
-// load_image() inherits the descriptors that are not close-on-exec, as after
-// exec().
+// of it until exec(), and a machine with 4 GB runs out. Every child starts
+// with load_image() instead (r5_platform_spawn()), which copies nothing; it
+// searches PATH as execvp() does, and the new team inherits the environment
+// and every descriptor that is not close-on-exec, as after exec(). Haiku's
+// own posix_spawn() does the same only without file actions and attributes;
+// with them it calls vfork(), which is fork() on Haiku.
 //
 // setsid() can only be called by the child itself, so a new process gets
-// its own process group from the parent instead (setpgid(), allowed on a
-// child in Haiku's kernel): a Ctrl+C in the editor's Terminal does not reach
-// the game.
+// its own process group from the parent instead, before it runs (setpgid()
+// on the suspended team). It stays in the parent's session.
 //
 // Standard input, output and error are set the only way load_image() allows:
 // /bin/sh, itself started without a copy, redirects them and replaces itself
-// with the program ("exec"). R5_SPAWN_FDS gives, for each of the three, a
-// descriptor of the caller, R5_SPAWN_KEEP or R5_SPAWN_NULL (/dev/null).
-extern char **environ;
-
+// with the program ("exec --"). p_fds gives, for each of the three, a
+// descriptor of the caller, R5_SPAWN_KEEP or R5_SPAWN_NULL (/dev/null). The
+// copies it hands over are inheritable, so the dup, the start and the close
+// happen under r5_spawn_mutex: they reach only their own child. Every other
+// descriptor of a pipe made here is close-on-exec from the start (pipe2()).
 static const int R5_SPAWN_KEEP = -1;
 static const int R5_SPAWN_NULL = -2;
+static Mutex r5_spawn_mutex;
 
 static Error _r5_spawn(const String &p_path, const List<String> &p_arguments, bool p_own_group, const int *p_fds, pid_t *r_pid) {
 	Vector<CharString> cs;
+	if (p_fds) {
+		// exec -- "$@" 0<&10 1>&11 2>&12 10<&- 11>&- 12>&-, with the numbers
+		// of the copies made below.
+		cs.push_back(CharString("/bin/sh"));
+		cs.push_back(CharString("-c"));
+		cs.push_back(CharString()); // the script, once the copies are known
+		cs.push_back(CharString("sh"));
+	}
+	cs.push_back(p_path.utf8());
+	for (const String &arg : p_arguments) {
+		cs.push_back(arg.utf8());
+	}
+
+	MutexLock lock(r5_spawn_mutex);
 	int dups[3] = { -1, -1, -1 };
 	if (p_fds) {
-		// exec "$@" 0<&10 1>&11 2>&12 10<&- 11>&- 12>&-
-		String script = "exec \"$@\"";
+		String script = "exec -- \"$@\"";
 		String closes;
 		for (int i = 0; i < 3; i++) {
 			const char *dir = i == 0 ? "<" : ">";
 			if (p_fds[i] == R5_SPAWN_NULL) {
 				script += vformat(" %d%s/dev/null", i, dir);
 			} else if (p_fds[i] >= 0) {
-				// Above the standard three, and inherited (F_DUPFD leaves
+				// Above the standard three, and inheritable (F_DUPFD leaves
 				// close-on-exec off).
 				dups[i] = fcntl(p_fds[i], F_DUPFD, 10);
 				if (dups[i] < 0) {
@@ -731,38 +746,31 @@ static Error _r5_spawn(const String &p_path, const List<String> &p_arguments, bo
 				closes += vformat(" %d%s&-", dups[i], dir);
 			}
 		}
-		cs.push_back(CharString("/bin/sh"));
-		cs.push_back(CharString("-c"));
-		cs.push_back((script + closes).utf8());
-		cs.push_back(CharString("sh"));
-	}
-	cs.push_back(p_path.utf8());
-	for (const String &arg : p_arguments) {
-		cs.push_back(arg.utf8());
+		cs.write[2] = (script + closes).utf8();
 	}
 
-	Vector<char *> args;
+	Vector<const char *> args;
 	for (int i = 0; i < cs.size(); i++) {
-		args.push_back((char *)cs[i].get_data());
+		args.push_back(cs[i].get_data());
 	}
 	args.push_back(nullptr);
 
-	pid_t pid = -1;
-	const int err = posix_spawnp(&pid, cs[0].get_data(), nullptr, nullptr, args.ptrw(), environ);
+	int group_error = 0;
+	const int32_t team = r5_platform_spawn(args.ptr(), p_own_group, &group_error);
 	for (int i = 0; i < 3; i++) {
 		if (dups[i] >= 0) {
 			::close(dups[i]);
 		}
 	}
-	if (err != 0) {
+	if (team < 0) {
 		// As the fork() version prints it in the child.
-		fprintf(stderr, "Could not create child process: %s (%s)\n", p_path.utf8().get_data(), strerror(err));
+		fprintf(stderr, "Could not create child process: %s (%s)\n", p_path.utf8().get_data(), strerror(team));
 		return ERR_CANT_FORK;
 	}
-	if (p_own_group) {
-		setpgid(pid, pid);
+	if (group_error != 0) {
+		WARN_PRINT(vformat("Process %d stays in the process group of its parent: %s.", team, strerror(group_error)));
 	}
-	*r_pid = pid;
+	*r_pid = team;
 	return OK;
 }
 #endif // R5_ENABLED
@@ -799,22 +807,25 @@ Dictionary OS_Unix::execute_with_pipe(const String &p_path, const List<String> &
 	int pipe_out[2] = { -1, -1 };
 	int pipe_err[2] = { -1, -1 };
 
-	ERR_FAIL_COND_V(pipe(pipe_in) != 0, ret);
-	if (pipe(pipe_out) != 0) {
+#if defined(R5_ENABLED)
+	// Close-on-exec from the start: only _r5_spawn()'s copies reach the
+	// child.
+#define R5_PIPE(m_fds) pipe2(m_fds, O_CLOEXEC)
+#else
+#define R5_PIPE(m_fds) pipe(m_fds)
+#endif
+	ERR_FAIL_COND_V(R5_PIPE(pipe_in) != 0, ret);
+	if (R5_PIPE(pipe_out) != 0) {
 		CLEAN_PIPES
 		ERR_FAIL_V(ret);
 	}
-	if (pipe(pipe_err) != 0) {
+	if (R5_PIPE(pipe_err) != 0) {
 		CLEAN_PIPES
 		ERR_FAIL_V(ret);
 	}
 
 	// Create process.
 #if defined(R5_ENABLED)
-	// The caller's ends must not reach the child.
-	fcntl(pipe_in[1], F_SETFD, FD_CLOEXEC);
-	fcntl(pipe_out[0], F_SETFD, FD_CLOEXEC);
-	fcntl(pipe_err[0], F_SETFD, FD_CLOEXEC);
 	const int fds[3] = { pipe_in[0], pipe_out[1], pipe_err[1] };
 	pid_t pid = -1;
 	if (_r5_spawn(p_path, p_arguments, true, fds, &pid) != OK) {
@@ -885,6 +896,7 @@ Dictionary OS_Unix::execute_with_pipe(const String &p_path, const List<String> &
 	ret["stderr"] = err_pipe;
 	ret["pid"] = pid;
 
+#undef R5_PIPE
 #undef CLEAN_PIPES
 	return ret;
 #endif
@@ -946,7 +958,6 @@ bool OS_Unix::_check_pid_is_running(const pid_t p_pid, int *r_status) const {
 	return false;
 }
 
-
 Error OS_Unix::execute(const String &p_path, const List<String> &p_arguments, String *r_pipe, int *r_exitcode, bool read_stderr, Mutex *p_pipe_mutex, bool p_open_console) {
 #ifdef __EMSCRIPTEN__
 	// Don't compile this code at all to avoid undefined references.
@@ -959,9 +970,7 @@ Error OS_Unix::execute(const String &p_path, const List<String> &p_arguments, St
 		// standard error with it or to /dev/null. The arguments go to the
 		// program as they are, not through a command line.
 		int out_pipe[2] = { -1, -1 };
-		ERR_FAIL_COND_V(pipe(out_pipe) != 0, ERR_CANT_OPEN);
-		fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
-		fcntl(out_pipe[1], F_SETFD, FD_CLOEXEC);
+		ERR_FAIL_COND_V(pipe2(out_pipe, O_CLOEXEC) != 0, ERR_CANT_OPEN);
 		const int fds[3] = { R5_SPAWN_KEEP, out_pipe[1], read_stderr ? out_pipe[1] : R5_SPAWN_NULL };
 		pid_t child = -1;
 		const Error spawn_err = _r5_spawn(p_path, p_arguments, false, fds, &child);
