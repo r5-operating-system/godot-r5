@@ -281,6 +281,8 @@ Error OS_R5::shell_open(const String &p_uri) {
 			target = target.uri_file_decode();
 		}
 	}
+	// Haiku's open has no options and no "--"; refuse what would read as one.
+	ERR_FAIL_COND_V_MSG(target.is_empty() || target.begins_with("-"), ERR_INVALID_PARAMETER, vformat("Cannot open \"%s\".", p_uri));
 	List<String> args;
 	args.push_back(target);
 	int exit_code = 0;
@@ -294,6 +296,9 @@ Error OS_R5::shell_open(const String &p_uri) {
 // volume's Trash, with the original place written down, so Tracker can
 // put it back.
 Error OS_R5::move_to_trash(const String &p_path) {
+	// Haiku's trash reads --empty, --list and --restore as its first
+	// argument; an absolute path never starts with "-".
+	ERR_FAIL_COND_V_MSG(!p_path.is_absolute_path(), ERR_INVALID_PARAMETER, vformat("Not an absolute path: \"%s\".", p_path));
 	String path = p_path;
 	if (path.length() > 1 && path.ends_with("/")) {
 		path = path.substr(0, path.length() - 1);

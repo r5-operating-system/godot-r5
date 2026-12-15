@@ -2405,9 +2405,10 @@ void FileSystemDock::_file_option(int p_option, const Vector<String> &p_selected
 				terminal_emulators.push_back("urxvt");
 				terminal_emulators.push_back("xterm");
 #elif defined(R5_ENABLED)
-				// R5: Haiku's Terminal, where every R5 and Haiku system keeps
-				// its programs (B_SYSTEM_APPS_DIRECTORY).
-				terminal_emulators.push_back("/boot/system/apps/Terminal");
+				// R5: Haiku's Terminal, found through PATH, which always has
+				// the system's apps folder (OS_R5::initialize() sets it when
+				// the program was started without one).
+				terminal_emulators.push_back("Terminal");
 #endif
 			} else {
 				// Use the user-specified terminal.
