@@ -27,6 +27,10 @@ enum R5PlatformFolder {
 	R5_PLATFORM_FOLDER_USER_NONPACKAGED_FONTS,
 	// Haiku's commands (trash, open, ...): /boot/system/bin.
 	R5_PLATFORM_FOLDER_SYSTEM_BIN,
+	// The active packages: /boot/system/packages and ~/config/packages
+	// (step E3's exporter).
+	R5_PLATFORM_FOLDER_SYSTEM_PACKAGES,
+	R5_PLATFORM_FOLDER_USER_PACKAGES,
 };
 
 // The folder's path, UTF-8, into p_buffer. False when the system does not

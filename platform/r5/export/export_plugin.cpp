@@ -51,14 +51,26 @@
 
 #include "modules/svg/image_loader_svg.h"
 
+#ifdef R5_ENABLED
+#include "platform/r5/r5_system.h"
+
+#include <climits>
+#endif
+
+#ifdef UNIX_ENABLED
+#include <cerrno>
+#include <sys/stat.h>
+#endif
+
 // SPDX-SnippetBegin
 // SPDX-SnippetCopyrightText: 2026 R5 Operating System Contributors
 // SPDX-License-Identifier: MIT
 namespace {
 
-// Where the R5 templates package (step E4) puts the templates; looked at
-// before the person's own export_templates folder, and only on R5.
-const char *R5_PACKAGE_TEMPLATES = "/boot/system/data/godot/export_templates";
+// Where the R5 templates package (step E4) puts the templates, under the
+// system's data folder; looked at before the person's own
+// export_templates folder, and only on R5.
+const char *R5_PACKAGE_TEMPLATES = "godot/export_templates";
 
 // The R5 the template's libraries (libbe, libr5storage, libr5game) are
 // from, OpenGL (the template links libGL.so.1) and the Vulkan loader (the
@@ -143,6 +155,27 @@ bool is_valid_signature(const String &p_signature) {
 	return true;
 }
 
+// Signatures of the system's own programs: Be's, Haiku's and R5's.
+const char *RESERVED_SIGNATURE_PREFIXES[] = { "application/x-vnd.be-", "application/x-vnd.be.", "application/x-vnd.haiku-", "application/x-vnd.haiku.", "application/x-vnd.r5-", "application/x-vnd.r5.", nullptr };
+
+bool is_reserved_signature(const String &p_signature) {
+	String signature = p_signature.to_lower();
+	for (int i = 0; RESERVED_SIGNATURE_PREFIXES[i]; i++) {
+		if (signature.begins_with(RESERVED_SIGNATURE_PREFIXES[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+#ifdef R5_ENABLED
+// A folder the system names (find_directory()), or an empty string.
+String r5_folder(R5PlatformFolder p_folder) {
+	char path[PATH_MAX];
+	return r5_platform_find_folder(p_folder, path, sizeof(path)) ? String::utf8(path) : String();
+}
+#endif
+
 bool is_reserved_name(const String &p_name) {
 	String name = p_name.to_lower();
 	for (int i = 0; RESERVED_NAME_PREFIXES[i]; i++) {
@@ -164,10 +197,20 @@ String make_unique_dir(const String &p_base, const String &p_prefix) {
 	RandomPCG rng(OS::get_singleton()->get_ticks_usec() ^ (uint64_t(OS::get_singleton()->get_process_id()) << 32) ^ uint64_t(OS::get_singleton()->get_unix_time()));
 	for (int attempt = 0; attempt < 16; attempt++) {
 		String dir = p_base.path_join(p_prefix + String::num_uint64(rng.rand(), 16) + String::num_uint64(rng.rand(), 16));
-		if (da->make_dir(dir) == OK) {
-			FileAccess::set_unix_permissions(dir, 0700);
+#ifdef UNIX_ENABLED
+		// Made with mode 0700 (the umask only takes bits away), so there is
+		// no moment in which others may enter it.
+		if (::mkdir(dir.utf8().get_data(), 0700) == 0) {
 			return dir;
 		}
+		if (errno != EEXIST) {
+			return String();
+		}
+#else
+		if (da->make_dir(dir) == OK) {
+			return dir;
+		}
+#endif
 	}
 	return String();
 }
@@ -282,6 +325,9 @@ String EditorExportPlatformR5::get_export_option_warning(const EditorExportPrese
 	if (option == "application/signature" && !value.is_empty() && !is_valid_signature(value)) {
 		return vformat(TTR("A signature is a MIME type that starts with \"application/\", shorter than %d bytes, with no spaces and none of / < > @ , ; : \" ( ) [ ] ? = \\ after it, for example \"application/x-vnd.studio-game\"."), MIME_TYPE_LENGTH);
 	}
+	if (option == "application/signature" && !value.is_empty() && is_reserved_signature(value)) {
+		return TTR("Signatures that start with application/x-vnd.Be-, x-vnd.Haiku- or x-vnd.r5- belong to the system's own programs.");
+	}
 	if (option == "package/requires") {
 		for (const String &line : lines(value)) {
 			R5HpkgWriter::Resolvable resolvable;
@@ -317,12 +363,15 @@ void EditorExportPlatformR5::get_platform_features(List<String> *r_features) con
 // Templates
 
 String EditorExportPlatformR5::_find_template(const String &p_file_name, String *r_error) const {
-	if (OS::get_singleton()->get_name() == "R5") {
-		String packaged = String(R5_PACKAGE_TEMPLATES).path_join(GODOT_VERSION_FULL_CONFIG).path_join(p_file_name);
+#ifdef R5_ENABLED
+	String system_data = r5_folder(R5_PLATFORM_FOLDER_SYSTEM_DATA);
+	if (!system_data.is_empty()) {
+		String packaged = system_data.path_join(R5_PACKAGE_TEMPLATES).path_join(GODOT_VERSION_FULL_CONFIG).path_join(p_file_name);
 		if (FileAccess::exists(packaged)) {
 			return packaged;
 		}
 	}
+#endif
 	return find_export_template(p_file_name, r_error);
 }
 
@@ -489,15 +538,21 @@ String EditorExportPlatformR5::_package_name(const Ref<EditorExportPreset> &p_pr
 }
 
 bool EditorExportPlatformR5::_installed(const String &p_name) {
-	Ref<DirAccess> da = DirAccess::open("/boot/system/packages");
-	if (da.is_null()) {
-		return false;
-	}
-	for (const String &file : da->get_files()) {
-		if (file.begins_with(p_name + "-") && file.ends_with(".hpkg")) {
-			return true;
+#ifdef R5_ENABLED
+	const R5PlatformFolder folders[] = { R5_PLATFORM_FOLDER_SYSTEM_PACKAGES, R5_PLATFORM_FOLDER_USER_PACKAGES };
+	for (R5PlatformFolder folder : folders) {
+		String path = r5_folder(folder);
+		Ref<DirAccess> da = path.is_empty() ? Ref<DirAccess>() : DirAccess::open(path);
+		if (da.is_null()) {
+			continue;
+		}
+		for (const String &file : da->get_files()) {
+			if (file.begins_with(p_name + "-") && file.ends_with(".hpkg")) {
+				return true;
+			}
 		}
 	}
+#endif
 	return false;
 }
 
@@ -519,6 +574,10 @@ bool EditorExportPlatformR5::_make_package_info(const Ref<EditorExportPreset> &p
 	String signature = _signature(p_preset);
 	if (!is_valid_signature(signature)) {
 		r_error = vformat(TTR("The signature \"%s\" is not a valid program signature."), signature);
+		return false;
+	}
+	if (is_reserved_signature(signature)) {
+		r_error = vformat(TTR("The signature \"%s\" is one of the system's own (x-vnd.Be-, x-vnd.Haiku-, x-vnd.r5-); choose another in Application > Signature or another vendor."), signature);
 		return false;
 	}
 

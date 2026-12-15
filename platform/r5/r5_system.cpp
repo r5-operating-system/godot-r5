@@ -82,6 +82,10 @@ bool r5_platform_find_folder(R5PlatformFolder p_folder, char *p_buffer, size_t p
 			return _find_directory(B_USER_NONPACKAGED_FONTS_DIRECTORY, p_buffer, p_size);
 		case R5_PLATFORM_FOLDER_SYSTEM_BIN:
 			return _find_directory(B_SYSTEM_BIN_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_SYSTEM_PACKAGES:
+			return _find_directory(B_SYSTEM_PACKAGES_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_USER_PACKAGES:
+			return _find_directory(B_USER_PACKAGES_DIRECTORY, p_buffer, p_size);
 	}
 	return false;
 }
