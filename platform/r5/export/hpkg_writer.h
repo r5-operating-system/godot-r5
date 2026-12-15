@@ -80,17 +80,23 @@ public:
 		String to_text() const;
 	};
 
+	// Longest package name: room for "-<version>-<revision>-<arch>.hpkg"
+	// within a file name.
+	static const int MAX_NAME_LENGTH = 128;
+
 	static bool is_valid_name(const String &p_name);
 	static String make_name(const String &p_text);
 
+	// Writes "<p_path>.part"; finish() renames it to p_path.
 	Error begin(const String &p_path);
-	// p_parent -1 is the package root. Returns the new entry.
+	// p_parent -1 is the package root. Returns the new entry, or -1 (see
+	// get_error()).
 	int add_directory(int p_parent, const String &p_name);
 	Error add_file(int p_parent, const String &p_name, const String &p_source_path, uint32_t p_permissions, int *r_entry = nullptr);
 	Error add_file_data(int p_parent, const String &p_name, const Vector<uint8_t> &p_data, uint32_t p_permissions, int *r_entry = nullptr);
 	int add_symlink(int p_parent, const String &p_name, const String &p_target);
 	// A file attribute (BEOS:APP_SIG and the like) of an entry.
-	void add_attribute(int p_entry, const String &p_name, uint32_t p_type, const Vector<uint8_t> &p_data);
+	Error add_attribute(int p_entry, const String &p_name, uint32_t p_type, const Vector<uint8_t> &p_data);
 	Error finish(const PackageInfo &p_info);
 	void abort();
 
@@ -130,6 +136,7 @@ private:
 
 	Ref<FileAccess> file;
 	String path;
+	String part_path;
 	String error;
 	uint64_t mtime = 0;
 
