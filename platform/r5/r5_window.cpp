@@ -49,6 +49,9 @@ static thread_id sAppThread = -1;
 static sem_id sAppReady = -1;
 static volatile bool sAppQuitting = false;
 static volatile status_t sAppStatus = B_NO_INIT;
+// Written by RefsReceived() before ReadyToRun() releases sAppReady, read
+// after app_start() acquired it.
+static std::string sLaunchDocument;
 // B_COLORS_UPDATED, from the BApplication thread to Godot's main thread
 // (app_pop_colors_changed()).
 static BLocker sAppEventsLock("godot app events");
@@ -66,6 +69,21 @@ public:
 	virtual void ReadyToRun() override {
 		sAppStatus = B_OK;
 		release_sem(sAppReady);
+	}
+
+	// Tracker opens a document with B_REFS_RECEIVED, not with argv
+	// (BRoster::ArgVector::Init() adds the document only after other
+	// arguments). The roster sends it before B_READY_TO_RUN, so the first
+	// one is the file this program was launched for.
+	virtual void RefsReceived(BMessage *p_message) override {
+		if (sAppStatus == B_OK || !sLaunchDocument.empty()) {
+			return;
+		}
+		entry_ref ref;
+		BPath path;
+		if (p_message->FindRef("refs", &ref) == B_OK && path.SetTo(&ref) == B_OK) {
+			sLaunchDocument = path.Path();
+		}
 	}
 
 	virtual bool QuitRequested() override;
@@ -812,6 +830,10 @@ bool app_start() {
 	}
 	keymap_load();
 	return true;
+}
+
+std::string app_launch_document() {
+	return sLaunchDocument;
 }
 
 void app_stop() {
