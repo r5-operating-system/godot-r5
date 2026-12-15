@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include <climits>
+#include <cstdlib>
 #include <cstring>
 
 static String _r5_folder(R5PlatformFolder p_folder) {
@@ -39,6 +40,18 @@ static String _r5_folder(R5PlatformFolder p_folder) {
 
 void OS_R5::initialize() {
 	OS_Unix::initialize_core();
+
+	// A program started without PATH (a launch_daemon job; on R5 also
+	// Tracker and Deskbar for now, r5os issue #5530) gets the one
+	// SetupEnvironment gives a desktop session, so execute() and
+	// create_process() find a bare command name, as in a shell.
+	const char *path = getenv("PATH");
+	if (path == nullptr || path[0] == '\0') {
+		char default_path[4096];
+		if (r5_platform_default_path(default_path, sizeof(default_path))) {
+			setenv("PATH", default_path, 1);
+		}
+	}
 
 	// Haiku's create_directory() for make_dir_recursive() (dir_access_r5.h).
 	DirAccess::make_default<DirAccessR5>(DirAccess::ACCESS_RESOURCES);
@@ -255,7 +268,8 @@ Error OS_R5::get_entropy(uint8_t *r_buffer, int p_bytes) {
 	return OK;
 }
 
-// Haiku's own `open` command, as the Linux port runs xdg-open: a path or a
+// Haiku's own `open` command (by its full path in the system's bin folder,
+// not through PATH), as the Linux port runs xdg-open: a path or a
 // file:// URL opens with the file's preferred program (a folder in
 // Tracker), other URLs with the program for their scheme (src/bin/open.cpp).
 // OS::shell_show_in_file_manager() passes "file://" and the path as it is.
@@ -270,14 +284,15 @@ Error OS_R5::shell_open(const String &p_uri) {
 	List<String> args;
 	args.push_back(target);
 	int exit_code = 0;
-	const Error err = execute("open", args, nullptr, &exit_code);
+	const Error err = execute(_r5_folder(R5_PLATFORM_FOLDER_SYSTEM_BIN).path_join("open"), args, nullptr, &exit_code);
 	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Cannot run open for \"%s\": error %d.", p_uri, err));
 	ERR_FAIL_COND_V_MSG(exit_code != 0, FAILED, vformat("open \"%s\" exited with %d.", target, exit_code));
 	return OK;
 }
 
-// Haiku's `trash` command (src/bin/trash.cpp): into the volume's Trash,
-// with the original place written down, so Tracker can put it back.
+// Haiku's `trash` command (src/bin/trash.cpp, by its full path): into the
+// volume's Trash, with the original place written down, so Tracker can
+// put it back.
 Error OS_R5::move_to_trash(const String &p_path) {
 	String path = p_path;
 	if (path.length() > 1 && path.ends_with("/")) {
@@ -286,7 +301,7 @@ Error OS_R5::move_to_trash(const String &p_path) {
 	List<String> args;
 	args.push_back(path);
 	int exit_code = 0;
-	const Error err = execute("trash", args, nullptr, &exit_code);
+	const Error err = execute(_r5_folder(R5_PLATFORM_FOLDER_SYSTEM_BIN).path_join("trash"), args, nullptr, &exit_code);
 	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Cannot run trash for \"%s\": error %d.", p_path, err));
 	ERR_FAIL_COND_V_MSG(exit_code != 0, FAILED, vformat("trash \"%s\" exited with %d.", path, exit_code));
 	return OK;
