@@ -1,5 +1,37 @@
-/* SPDX-License-Identifier: MIT */
-/* Copyright 2026 R5 Operating System Contributors */
+/**************************************************************************/
+/*  export_plugin.cpp                                                     */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+// The R5 export preset (R5 Operating System). Adapted from Godot's
+// platform/linuxbsd/export/export_plugin.cpp (options, templates, the
+// embedded .pck and "Run on this computer"); the parts written for R5 are
+// marked as SPDX snippets, MIT.
 
 #include "export_plugin.h"
 
@@ -8,6 +40,7 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/math/random_pcg.h"
 #include "core/os/os.h"
 #include "core/version.h"
 #include "editor/editor_node.h"
@@ -18,6 +51,9 @@
 
 #include "modules/svg/image_loader_svg.h"
 
+// SPDX-SnippetBegin
+// SPDX-SnippetCopyrightText: 2026 R5 Operating System Contributors
+// SPDX-License-Identifier: MIT
 namespace {
 
 // Where the R5 templates package (step E4) puts the templates; looked at
@@ -25,8 +61,18 @@ namespace {
 const char *R5_PACKAGE_TEMPLATES = "/boot/system/data/godot/export_templates";
 
 // The R5 the template's libraries (libbe, libr5storage, libr5game) are
-// from; the person can change it in the preset.
-const char *R5_DEFAULT_REQUIRES = "haiku >= r1~beta6_r5_10103";
+// from, OpenGL (the template links libGL.so.1) and the Vulkan loader (the
+// template loads libvulkan.so.1); the person can change it in the preset.
+const char *R5_DEFAULT_REQUIRES = "haiku >= r1~beta6_r5_10103\nlib:libGL\nlib:libvulkan";
+
+// Package names that belong to the system: a game must not replace them.
+const char *const RESERVED_NAME_PREFIXES[] = { "haiku", "godot", "r5", nullptr };
+
+// Haiku's B_MIME_TYPE_LENGTH, with the end byte.
+const int MIME_TYPE_LENGTH = 240;
+
+// What a file name may take: B_FILE_NAME_LENGTH with its end byte.
+const int FILE_NAME_BYTES = 255;
 
 // Haiku's type codes (TypeConstants.h, AppFileInfo.cpp).
 const uint32_t TYPE_MIME_STRING = 0x4d494d53; // 'MIMS'
@@ -63,6 +109,81 @@ Vector<String> lines(const String &p_text) {
 	return result;
 }
 
+// The longest start of p_text that is at most p_bytes in UTF-8, cut
+// between characters.
+String cut_utf8(const String &p_text, int p_bytes) {
+	String result;
+	int bytes = 0;
+	for (int i = 0; i < p_text.length(); i++) {
+		char32_t c = p_text[i];
+		int size = c < 0x80 ? 1 : (c < 0x800 ? 2 : (c < 0x10000 ? 3 : 4));
+		if (bytes + size > p_bytes) {
+			break;
+		}
+		bytes += size;
+		result += c;
+	}
+	return result;
+}
+
+// BMimeType::IsValid() (Haiku's MimeType.cpp): "supertype/subtype", one
+// '/', no white space or control characters, none of the separators, and
+// shorter than B_MIME_TYPE_LENGTH. A program's signature is
+// "application/...".
+bool is_valid_signature(const String &p_signature) {
+	if (!p_signature.begins_with("application/") || p_signature.utf8().length() >= MIME_TYPE_LENGTH || p_signature.length() <= 12) {
+		return false;
+	}
+	for (int i = 12; i < p_signature.length(); i++) {
+		char32_t c = p_signature[i];
+		if (c <= ' ' || c >= 0x7f || String("/<>@,;:\"()[]?=\\").contains_char(c)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool is_reserved_name(const String &p_name) {
+	String name = p_name.to_lower();
+	for (int i = 0; RESERVED_NAME_PREFIXES[i]; i++) {
+		if (name.begins_with(RESERVED_NAME_PREFIXES[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// A new folder of its own under p_base, made only by this call (like
+// mkdtemp()): never one that was there, so removing it later removes
+// nothing of anyone else's. Only this account may enter it.
+String make_unique_dir(const String &p_base, const String &p_prefix) {
+	Ref<DirAccess> da = DirAccess::create(DirAccess::ACCESS_FILESYSTEM);
+	if (da->make_dir_recursive(p_base) != OK) {
+		return String();
+	}
+	RandomPCG rng(OS::get_singleton()->get_ticks_usec() ^ (uint64_t(OS::get_singleton()->get_process_id()) << 32) ^ uint64_t(OS::get_singleton()->get_unix_time()));
+	for (int attempt = 0; attempt < 16; attempt++) {
+		String dir = p_base.path_join(p_prefix + String::num_uint64(rng.rand(), 16) + String::num_uint64(rng.rand(), 16));
+		if (da->make_dir(dir) == OK) {
+			FileAccess::set_unix_permissions(dir, 0700);
+			return dir;
+		}
+	}
+	return String();
+}
+
+void remove_dir(const String &p_dir) {
+	if (p_dir.is_empty()) {
+		return;
+	}
+	Ref<DirAccess> da = DirAccess::open(p_dir);
+	if (da.is_valid()) {
+		da->erase_contents_recursive();
+		da.unref();
+		DirAccess::remove_absolute(p_dir);
+	}
+}
+
 uint32_t version_number(const String &p_part) {
 	String digits;
 	for (int i = 0; i < p_part.length() && p_part[i] >= '0' && p_part[i] <= '9'; i++) {
@@ -72,6 +193,7 @@ uint32_t version_number(const String &p_part) {
 }
 
 } // namespace
+// SPDX-SnippetEnd
 
 // Options
 
@@ -91,7 +213,7 @@ void EditorExportPlatformR5::get_export_options(List<ExportOption> *r_options) c
 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "binary_format/architecture", PROPERTY_HINT_ENUM, "x86_64,arm64,rv64"), "x86_64"));
 
-	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "application/signature", PROPERTY_HINT_PLACEHOLDER_TEXT, "application/x-vnd.godot-<name>"), ""));
+	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "application/signature", PROPERTY_HINT_PLACEHOLDER_TEXT, "application/x-vnd.<vendor>-<name>"), ""));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "application/launch", PROPERTY_HINT_ENUM, "Single,Multiple,Exclusive"), 0));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "application/version", PROPERTY_HINT_PLACEHOLDER_TEXT, "Leave empty to use project version"), ""));
 
@@ -134,7 +256,18 @@ String EditorExportPlatformR5::get_export_option_warning(const EditorExportPrese
 		return TTR("A package needs at least one licence, one per line.");
 	}
 	if (option == "package/name" && !value.is_empty() && !R5HpkgWriter::is_valid_name(value)) {
-		return TTR("A package name has no spaces and none of - / = ! < >.");
+		return TTR("A package name has only letters, digits, '_', '.' and '+', and does not start with '.'.");
+	}
+	if (option == "package/name") {
+		Ref<EditorExportPreset> preset(const_cast<EditorExportPreset *>(p_preset));
+		String error;
+		String package_name = _package_name(preset, error);
+		if (package_name.is_empty()) {
+			return error;
+		}
+		if (OS::get_singleton()->get_name() == "R5" && _installed(package_name)) {
+			return vformat(TTR("A package named \"%s\" is installed on this computer; installing this one replaces it."), package_name);
+		}
 	}
 	if (option == "application/version" && !value.is_empty()) {
 		R5HpkgWriter::Version version;
@@ -142,9 +275,12 @@ String EditorExportPlatformR5::get_export_option_warning(const EditorExportPrese
 		if (!R5HpkgWriter::Version::parse(value, version, error)) {
 			return error;
 		}
+		if (version.to_string() != value) {
+			return vformat(TTR("The package version is %s."), version.to_string());
+		}
 	}
-	if (option == "application/signature" && !value.is_empty() && (!value.begins_with("application/") || value.contains_char(' '))) {
-		return TTR("A signature is a MIME type that starts with \"application/\", for example \"application/x-vnd.studio-game\".");
+	if (option == "application/signature" && !value.is_empty() && !is_valid_signature(value)) {
+		return vformat(TTR("A signature is a MIME type that starts with \"application/\", shorter than %d bytes, with no spaces and none of / < > @ , ; : \" ( ) [ ] ? = \\ after it, for example \"application/x-vnd.studio-game\"."), MIME_TYPE_LENGTH);
 	}
 	if (option == "package/requires") {
 		for (const String &line : lines(value)) {
@@ -175,6 +311,9 @@ void EditorExportPlatformR5::get_platform_features(List<String> *r_features) con
 	r_features->push_back("haiku");
 }
 
+// SPDX-SnippetBegin
+// SPDX-SnippetCopyrightText: 2026 R5 Operating System Contributors
+// SPDX-License-Identifier: MIT
 // Templates
 
 String EditorExportPlatformR5::_find_template(const String &p_file_name, String *r_error) const {
@@ -200,6 +339,7 @@ String EditorExportPlatformR5::_template_path(const Ref<EditorExportPreset> &p_p
 	}
 	return _find_template(get_template_file_name(p_debug ? "debug" : "release", p_preset->get("binary_format/architecture")), r_error);
 }
+// SPDX-SnippetEnd
 
 bool EditorExportPlatformR5::has_valid_export_configuration(const Ref<EditorExportPreset> &p_preset, String &r_error, bool &r_missing_templates, bool p_debug) const {
 	String error;
@@ -297,6 +437,9 @@ Error EditorExportPlatformR5::fixup_embedded_pck(const String &p_path, int64_t p
 	return ERR_FILE_CORRUPT;
 }
 
+// SPDX-SnippetBegin
+// SPDX-SnippetCopyrightText: 2026 R5 Operating System Contributors
+// SPDX-License-Identifier: MIT
 // The package
 
 String EditorExportPlatformR5::_app_name(const Ref<EditorExportPreset> &p_preset) const {
@@ -304,6 +447,8 @@ String EditorExportPlatformR5::_app_name(const Ref<EditorExportPreset> &p_preset
 	// A dot would cut the .pck name short (it is the program's name
 	// without its extension).
 	app = app.replace(".", " ").strip_edges();
+	// "<Game>.pck" must fit in a file name.
+	app = cut_utf8(app, FILE_NAME_BYTES - 4).strip_edges();
 	return app.is_empty() ? String("Unnamed") : app;
 }
 
@@ -312,8 +457,48 @@ String EditorExportPlatformR5::_signature(const Ref<EditorExportPreset> &p_prese
 	if (!signature.is_empty()) {
 		return signature;
 	}
+	// application/x-vnd.<vendor>-<game>, so two vendors' games of the same
+	// name differ. A name with no letters or digits left gets one made
+	// from the project's name.
+	String vendor = R5HpkgWriter::make_name(String(p_preset->get("package/vendor"))).replace("_", "-");
 	String subtype = R5HpkgWriter::make_name(_app_name(p_preset)).replace("_", "-");
-	return "application/x-vnd.godot-" + (subtype.is_empty() ? String("game") : subtype);
+	if (subtype.is_empty()) {
+		subtype = "game-" + String::num_uint64(String(get_project_setting(p_preset, "application/config/name")).hash(), 16);
+	}
+	signature = "application/x-vnd." + (vendor.is_empty() ? String("godot") : vendor) + "-" + subtype;
+	return cut_utf8(signature, MIME_TYPE_LENGTH - 1).trim_suffix("-");
+}
+
+String EditorExportPlatformR5::_package_name(const Ref<EditorExportPreset> &p_preset, String &r_error) const {
+	String package_name = String(p_preset->get("package/name")).strip_edges();
+	if (package_name.is_empty()) {
+		package_name = R5HpkgWriter::make_name(_app_name(p_preset)).left(R5HpkgWriter::MAX_NAME_LENGTH).trim_suffix("_");
+	}
+	if (package_name.is_empty()) {
+		package_name = "game_" + String::num_uint64(String(get_project_setting(p_preset, "application/config/name")).hash(), 16);
+	}
+	if (!R5HpkgWriter::is_valid_name(package_name)) {
+		r_error = vformat(TTR("The package name \"%s\" may only have letters, digits, '_', '.' and '+', and may not start with '.'."), package_name);
+		return String();
+	}
+	if (is_reserved_name(package_name)) {
+		r_error = vformat(TTR("The package name \"%s\" starts like a system package (haiku, godot, r5); choose another in Package > Name."), package_name);
+		return String();
+	}
+	return package_name;
+}
+
+bool EditorExportPlatformR5::_installed(const String &p_name) {
+	Ref<DirAccess> da = DirAccess::open("/boot/system/packages");
+	if (da.is_null()) {
+		return false;
+	}
+	for (const String &file : da->get_files()) {
+		if (file.begins_with(p_name + "-") && file.ends_with(".hpkg")) {
+			return true;
+		}
+	}
+	return false;
 }
 
 String EditorExportPlatformR5::_version(const Ref<EditorExportPreset> &p_preset) const {
@@ -327,9 +512,14 @@ String EditorExportPlatformR5::_version(const Ref<EditorExportPreset> &p_preset)
 bool EditorExportPlatformR5::_make_package_info(const Ref<EditorExportPreset> &p_preset, R5HpkgWriter::PackageInfo &r_info, String &r_error) const {
 	String app = _app_name(p_preset);
 
-	r_info.name = String(p_preset->get("package/name")).strip_edges();
+	r_info.name = _package_name(p_preset, r_error);
 	if (r_info.name.is_empty()) {
-		r_info.name = R5HpkgWriter::make_name(app);
+		return false;
+	}
+	String signature = _signature(p_preset);
+	if (!is_valid_signature(signature)) {
+		r_error = vformat(TTR("The signature \"%s\" is not a valid program signature."), signature);
+		return false;
 	}
 
 	String version = _version(p_preset);
@@ -397,24 +587,34 @@ bool EditorExportPlatformR5::_make_package_info(const Ref<EditorExportPreset> &p
 	return r_error.is_empty();
 }
 
-void EditorExportPlatformR5::_add_app_attributes(R5HpkgWriter &p_writer, int p_entry, const Ref<EditorExportPreset> &p_preset) {
+Error EditorExportPlatformR5::_add_app_attributes(R5HpkgWriter &p_writer, int p_entry, const Ref<EditorExportPreset> &p_preset) {
 	// What BAppFileInfo reads (Haiku's AppFileInfo.cpp). In the package
 	// they are file attributes, so the program file itself is unchanged.
-	p_writer.add_attribute(p_entry, "BEOS:TYPE", TYPE_MIME_STRING, string_bytes("application/x-vnd.Be-elfexecutable"));
-	p_writer.add_attribute(p_entry, "BEOS:APP_SIG", TYPE_MIME_STRING, string_bytes(_signature(p_preset)));
+	Error err = p_writer.add_attribute(p_entry, "BEOS:TYPE", TYPE_MIME_STRING, string_bytes("application/x-vnd.Be-elfexecutable"));
+	if (err == OK) {
+		err = p_writer.add_attribute(p_entry, "BEOS:APP_SIG", TYPE_MIME_STRING, string_bytes(_signature(p_preset)));
+	}
+	if (err != OK) {
+		return err;
+	}
 
 	// B_SINGLE_LAUNCH 0, B_MULTIPLE_LAUNCH 1, B_EXCLUSIVE_LAUNCH 2.
 	Vector<uint8_t> flags;
 	flags.resize(4);
 	put_le32(flags.ptrw(), CLAMP(int(p_preset->get("application/launch")), 0, 2));
-	p_writer.add_attribute(p_entry, "BEOS:APP_FLAGS", TYPE_APP_FLAGS, flags);
+	err = p_writer.add_attribute(p_entry, "BEOS:APP_FLAGS", TYPE_APP_FLAGS, flags);
+	if (err != OK) {
+		return err;
+	}
 
 	// One version_info: major, middle, minor, variety, internal, then
 	// short_info[64] and long_info[256].
 	R5HpkgWriter::Version version;
 	String error;
-	String text = _version(p_preset);
-	R5HpkgWriter::Version::parse(text, version, error);
+	if (!R5HpkgWriter::Version::parse(_version(p_preset), version, error)) {
+		return ERR_INVALID_PARAMETER;
+	}
+	String text = version.to_string();
 
 	Vector<uint8_t> info;
 	info.resize(5 * 4 + 64 + 256);
@@ -428,7 +628,7 @@ void EditorExportPlatformR5::_add_app_attributes(R5HpkgWriter &p_writer, int p_e
 	memcpy(info.ptrw() + 20, short_info.get_data(), MIN(short_info.length(), 63));
 	CharString long_info = (_app_name(p_preset) + " " + text).utf8();
 	memcpy(info.ptrw() + 84, long_info.get_data(), MIN(long_info.length(), 255));
-	p_writer.add_attribute(p_entry, "BEOS:APP_VERSION", TYPE_VERSION_INFO, info);
+	return p_writer.add_attribute(p_entry, "BEOS:APP_VERSION", TYPE_VERSION_INFO, info);
 }
 
 Error EditorExportPlatformR5::_add_folder(R5HpkgWriter &p_writer, int p_parent, const String &p_folder, const String &p_executable, int *r_executable) {
@@ -478,15 +678,11 @@ Error EditorExportPlatformR5::_export_package(const Ref<EditorExportPreset> &p_p
 	}
 
 	// The game as a folder first: the program, its .pck (unless embedded)
-	// and any GDExtension libraries.
+	// and any GDExtension libraries, in a new folder of this export's own.
 	String app = _app_name(p_preset);
-	String temp = EditorPaths::get_singleton()->get_temp_dir().path_join("r5_package").path_join(info.name);
-	Ref<DirAccess> da = DirAccess::create(DirAccess::ACCESS_FILESYSTEM);
-	if (da->change_dir(temp) == OK) {
-		da->erase_contents_recursive();
-	}
-	if (da->make_dir_recursive(temp) != OK) {
-		add_message(EXPORT_MESSAGE_ERROR, TTR("Package"), vformat(TTR("Could not create and open the directory: \"%s\""), temp));
+	String temp = make_unique_dir(EditorPaths::get_singleton()->get_temp_dir(), "r5_package-");
+	if (temp.is_empty()) {
+		add_message(EXPORT_MESSAGE_ERROR, TTR("Package"), vformat(TTR("Could not create a temporary directory in \"%s\"."), EditorPaths::get_singleton()->get_temp_dir()));
 		return ERR_CANT_CREATE;
 	}
 
@@ -499,21 +695,26 @@ Error EditorExportPlatformR5::_export_package(const Ref<EditorExportPreset> &p_p
 		int executable = -1;
 		if (err == OK) {
 			int apps = writer.add_directory(-1, "apps");
-			int folder = writer.add_directory(apps, app);
-			err = _add_folder(writer, folder, temp, app, &executable);
+			int folder = apps < 0 ? -1 : writer.add_directory(apps, app);
+			err = folder < 0 ? ERR_INVALID_PARAMETER : _add_folder(writer, folder, temp, app, &executable);
 		}
 		if (err == OK && executable < 0) {
 			err = ERR_FILE_NOT_FOUND;
 			add_message(EXPORT_MESSAGE_ERROR, TTR("Package"), vformat(TTR("The program \"%s\" is missing from the export."), app));
 		}
 		if (err == OK) {
-			_add_app_attributes(writer, executable, p_preset);
-
+			err = _add_app_attributes(writer, executable, p_preset);
+		}
+		if (err == OK) {
 			int data = writer.add_directory(-1, "data");
-			int deskbar = writer.add_directory(data, "deskbar");
-			int menu = writer.add_directory(deskbar, "menu");
-			int applications = writer.add_directory(menu, "Applications");
-			writer.add_symlink(applications, app, "../../../../apps/" + app + "/" + app);
+			int deskbar = data < 0 ? -1 : writer.add_directory(data, "deskbar");
+			int menu = deskbar < 0 ? -1 : writer.add_directory(deskbar, "menu");
+			int applications = menu < 0 ? -1 : writer.add_directory(menu, "Applications");
+			if (applications < 0 || writer.add_symlink(applications, app, "../../../../apps/" + app + "/" + app) < 0) {
+				err = ERR_INVALID_PARAMETER;
+			}
+		}
+		if (err == OK) {
 
 			CharString package_info = info.to_text().utf8();
 			Vector<uint8_t> bytes;
@@ -531,11 +732,7 @@ Error EditorExportPlatformR5::_export_package(const Ref<EditorExportPreset> &p_p
 		}
 	}
 
-	if (da->change_dir(temp) == OK) {
-		da->erase_contents_recursive();
-		da->change_dir("..");
-		da->remove(info.name);
-	}
+	remove_dir(temp);
 	return err;
 }
 
@@ -545,6 +742,7 @@ Error EditorExportPlatformR5::export_project(const Ref<EditorExportPreset> &p_pr
 	}
 	return EditorExportPlatformPC::export_project(p_preset, p_debug, p_path, p_flags, p_notify);
 }
+// SPDX-SnippetEnd
 
 // Run on this computer, when the editor runs on R5
 
@@ -588,6 +786,8 @@ void EditorExportPlatformR5::cleanup() {
 		OS::get_singleton()->kill(run_pid);
 	}
 	run_pid = 0;
+	remove_dir(run_dir);
+	run_dir = String();
 }
 
 Error EditorExportPlatformR5::run(const Ref<EditorExportPreset> &p_preset, int p_device, BitField<EditorExportPlatform::DebugFlags> p_debug_flags) {
@@ -598,15 +798,13 @@ Error EditorExportPlatformR5::run(const Ref<EditorExportPreset> &p_preset, int p
 
 	EditorProgress ep("run", TTR("Running..."), 2);
 
-	String dest = EditorPaths::get_singleton()->get_temp_dir().path_join("r5_run");
-	Ref<DirAccess> da = DirAccess::create(DirAccess::ACCESS_FILESYSTEM);
-	if (da->change_dir(dest) == OK) {
-		da->erase_contents_recursive();
-	}
-	if (da->make_dir_recursive(dest) != OK) {
-		EditorNode::get_singleton()->show_warning(TTR("Could not create temp directory:") + "\n" + dest);
+	// A new folder of this run's own; cleanup() removes it.
+	String dest = make_unique_dir(EditorPaths::get_singleton()->get_temp_dir(), "r5_run-");
+	if (dest.is_empty()) {
+		EditorNode::get_singleton()->show_warning(TTR("Could not create temp directory:") + "\n" + EditorPaths::get_singleton()->get_temp_dir());
 		return ERR_CANT_CREATE;
 	}
+	run_dir = dest;
 
 	if (ep.step(TTR("Exporting project..."), 1)) {
 		return ERR_SKIP;

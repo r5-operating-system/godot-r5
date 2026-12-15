@@ -115,6 +115,12 @@ bool R5HpkgWriter::Version::parse(const String &p_text, Version &r_version, Stri
 	}
 
 	int dash = text.rfind_char('-');
+	if (dash >= 0 && !text.contains_char('~') && !text.substr(dash + 1).is_valid_int()) {
+		// "1.0.0-beta", as many projects write it: in a package version
+		// that is the pre-release "1.0.0~beta" (a "-" is the revision).
+		text = text.substr(0, dash) + "~" + text.substr(dash + 1);
+		dash = -1;
+	}
 	if (dash >= 0) {
 		String revision = text.substr(dash + 1);
 		if (!revision.is_valid_int() || revision.to_int() <= 0) {
@@ -218,11 +224,14 @@ String R5HpkgWriter::Resolvable::to_string() const {
 }
 
 bool R5HpkgWriter::is_valid_name(const String &p_name) {
-	if (p_name.is_empty()) {
+	// Stricter than Haiku's <entity_name_char>: the name becomes part of
+	// file names, so no '.' first (".", "..") and only plain characters.
+	if (p_name.is_empty() || p_name.length() > MAX_NAME_LENGTH || p_name[0] == '.') {
 		return false;
 	}
 	for (int i = 0; i < p_name.length(); i++) {
-		if (!is_entity_char(p_name[i])) {
+		char32_t c = p_name[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '+')) {
 			return false;
 		}
 	}
@@ -254,7 +263,7 @@ String R5HpkgWriter::make_name(const String &p_text) {
 String R5HpkgWriter::PackageInfo::validate() const {
 	String errors;
 	if (!is_valid_name(name)) {
-		errors += vformat("The package name \"%s\" is empty or has '-', '/', '=', '!', '<', '>' or a space.", name) + "\n";
+		errors += vformat("The package name \"%s\" must be letters, digits, '_', '.' or '+', not start with '.', and have at most %d characters.", name, MAX_NAME_LENGTH) + "\n";
 	}
 	if (summary.strip_edges().is_empty() || summary.contains_char('\n')) {
 		errors += "The summary must be one line, not empty.\n";
@@ -334,10 +343,14 @@ Error R5HpkgWriter::_fail(Error p_error, const String &p_message) {
 }
 
 Error R5HpkgWriter::begin(const String &p_path) {
+	// The package is written next to its place as "<path>.part" and
+	// renamed when it is complete, so a failed export leaves an older
+	// package as it was.
 	path = p_path;
-	file = FileAccess::open(p_path, FileAccess::WRITE);
+	part_path = p_path + ".part";
+	file = FileAccess::open(part_path, FileAccess::WRITE);
 	if (file.is_null()) {
-		return _fail(ERR_FILE_CANT_OPEN, vformat("Could not create \"%s\".", p_path));
+		return _fail(ERR_FILE_CANT_OPEN, vformat("Could not create \"%s\".", part_path));
 	}
 	mtime = OS::get_singleton()->get_unix_time();
 
@@ -353,14 +366,21 @@ Error R5HpkgWriter::begin(const String &p_path) {
 void R5HpkgWriter::abort() {
 	if (file.is_valid()) {
 		file.unref();
-		DirAccess::remove_absolute(path);
+		DirAccess::remove_absolute(part_path);
 	}
 }
 
 int R5HpkgWriter::_add_entry(int p_parent, const String &p_name, EntryType p_type, uint32_t p_permissions) {
-	ERR_FAIL_COND_V(p_name.is_empty() || p_name == "." || p_name == ".." || p_name.contains_char('/'), -1);
-	ERR_FAIL_COND_V(p_parent >= (int)entries.size(), -1);
-	ERR_FAIL_COND_V(p_parent >= 0 && entries[p_parent].type != ENTRY_DIRECTORY, -1);
+	// A name is one file name: not "." or "..", no '/', at most 255
+	// bytes (B_FILE_NAME_LENGTH with its end byte).
+	if (p_name.is_empty() || p_name == "." || p_name == ".." || p_name.contains_char('/') || p_name.utf8().length() > 255) {
+		_fail(ERR_INVALID_PARAMETER, vformat("Invalid entry name \"%s\".", p_name));
+		return -1;
+	}
+	if (p_parent >= (int)entries.size() || (p_parent >= 0 && entries[p_parent].type != ENTRY_DIRECTORY)) {
+		_fail(ERR_INVALID_PARAMETER, vformat("Invalid parent for \"%s\".", p_name));
+		return -1;
+	}
 
 	Entry entry;
 	entry.name = p_name;
@@ -449,14 +469,18 @@ Error R5HpkgWriter::add_file_data(int p_parent, const String &p_name, const Vect
 	return err;
 }
 
-void R5HpkgWriter::add_attribute(int p_entry, const String &p_name, uint32_t p_type, const Vector<uint8_t> &p_data) {
-	ERR_FAIL_INDEX(p_entry, (int)entries.size());
+Error R5HpkgWriter::add_attribute(int p_entry, const String &p_name, uint32_t p_type, const Vector<uint8_t> &p_data) {
+	if (p_entry < 0 || p_entry >= (int)entries.size() || p_name.is_empty()) {
+		return _fail(ERR_INVALID_PARAMETER, vformat("Invalid attribute \"%s\".", p_name));
+	}
 	EntryAttribute attribute;
 	attribute.name = p_name;
 	attribute.type = p_type;
-	if (_store_data(p_data.ptr(), p_data.size(), attribute.data) == OK) {
+	Error err = _store_data(p_data.ptr(), p_data.size(), attribute.data);
+	if (err == OK) {
 		entries[p_entry].attributes.push_back(attribute);
 	}
+	return err;
 }
 
 Error R5HpkgWriter::_store_data(const uint8_t *p_data, uint64_t p_size, Data &r_data) {
@@ -508,7 +532,7 @@ Error R5HpkgWriter::_flush_chunk() {
 	}
 	file->store_buffer(stored, stored_size);
 	if (file->get_error() != OK) {
-		return _fail(ERR_FILE_CANT_WRITE, vformat("Could not write \"%s\".", path));
+		return _fail(ERR_FILE_CANT_WRITE, vformat("Could not write \"%s\".", part_path));
 	}
 	chunk_sizes.push_back(uint16_t(stored_size - 1));
 	heap_compressed += stored_size;
@@ -738,8 +762,15 @@ Error R5HpkgWriter::finish(const PackageInfo &p_info) {
 	bool failed = file->get_error() != OK;
 	file.unref();
 	if (failed) {
+		DirAccess::remove_absolute(part_path);
+		return _fail(ERR_FILE_CANT_WRITE, vformat("Could not write \"%s\".", part_path));
+	}
+	if (FileAccess::exists(path)) {
 		DirAccess::remove_absolute(path);
-		return _fail(ERR_FILE_CANT_WRITE, vformat("Could not write \"%s\".", path));
+	}
+	if (DirAccess::rename_absolute(part_path, path) != OK) {
+		DirAccess::remove_absolute(part_path);
+		return _fail(ERR_FILE_CANT_WRITE, vformat("Could not rename \"%s\" to \"%s\".", part_path, path));
 	}
 	return OK;
 }
