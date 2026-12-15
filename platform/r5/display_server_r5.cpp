@@ -5,6 +5,7 @@
 
 #include "key_mapping_r5.h"
 #include "r5_input.h"
+#include "r5_system.h"
 #include "r5_window.h"
 
 #include "core/config/project_settings.h"
@@ -1741,11 +1742,36 @@ DisplayServerR5::DisplayServerR5(const String &p_rendering_driver, DisplayServer
 #endif
 
 	window_set_mode(p_mode);
+	screen_set_keep_on(GLOBAL_GET("display/window/energy_saving/keep_screen_on"));
 
 	r_error = OK;
 }
 
+void DisplayServerR5::screen_set_keep_on(bool p_enable) {
+	if (p_enable == (keep_on_hold != nullptr)) {
+		return;
+	}
+	if (p_enable) {
+		// The line Settings > Power shows beside the program.
+		String reason = GLOBAL_GET("application/config/name");
+		if (reason.is_empty()) {
+			reason = "Godot";
+		}
+		keep_on_hold = r5_platform_hold_screen_on(reason.utf8().get_data());
+	} else {
+		r5_platform_release_screen_on(keep_on_hold);
+		keep_on_hold = nullptr;
+	}
+}
+
+bool DisplayServerR5::screen_is_kept_on() const {
+	return keep_on_hold != nullptr;
+}
+
 DisplayServerR5::~DisplayServerR5() {
+	r5_platform_release_screen_on(keep_on_hold);
+	keep_on_hold = nullptr;
+
 	if (native_menu) {
 		memdelete(native_menu);
 		native_menu = nullptr;
