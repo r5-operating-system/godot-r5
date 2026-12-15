@@ -25,6 +25,10 @@ namespace r5_platform {
 bool app_start();
 // Quits the BApplication and waits for its thread.
 void app_stop();
+// The file Tracker launched this program to open (the first ref of the
+// B_REFS_RECEIVED message the roster sends before B_READY_TO_RUN), as a
+// path; empty when there is none. Valid after app_start().
+std::string app_launch_document();
 // True once after the system colours changed (B_COLORS_UPDATED, the
 // Appearance settings or an R5 theme).
 bool app_pop_colors_changed();
