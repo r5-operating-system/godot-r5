@@ -4,6 +4,7 @@
 // The program's entry point on R5, shaped like platform/linuxbsd/godot_linuxbsd.cpp.
 
 #include "os_r5.h"
+#include "r5_window.h"
 
 #include "core/profiling/profiling.h"
 #include "main/main.h"
@@ -14,6 +15,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 #if defined(__x86_64) || defined(__x86_64__)
 static void r5_cpuid(int *r_cpuinfo, int p_info) {
@@ -62,9 +64,31 @@ int main(int argc, char *argv[]) {
 	ERR_FAIL_NULL_V(cwd, ERR_OUT_OF_MEMORY);
 	char *ret = getcwd(cwd, PATH_MAX);
 
+#ifdef TOOLS_ENABLED
+	// Tracker opens a project.godot file with a message, which arrives
+	// after Main::setup() has chosen the project. When the editor starts
+	// without arguments (from the Deskbar or Tracker), start the
+	// BApplication first, and open the file it was launched for as if it
+	// were the argument "<folder>/project.godot".
+	std::string document;
+	char *document_argv[3] = { argv[0], nullptr, nullptr };
+	if (argc == 1 && r5_platform::app_start()) {
+		document = r5_platform::app_launch_document();
+		const std::string project_file = "/project.godot";
+		if (document.size() > project_file.size() && document.compare(document.size() - project_file.size(), project_file.size(), project_file) == 0) {
+			document_argv[1] = document.data();
+			argc = 2;
+			argv = document_argv;
+		}
+	}
+#endif
+
 	Error err = Main::setup(argv[0], argc - 1, &argv[1]);
 
 	if (err != OK) {
+#ifdef TOOLS_ENABLED
+		r5_platform::app_stop();
+#endif
 		free(cwd);
 		if (err == ERR_HELP) { // Returned by --help and --version, so success.
 			return EXIT_SUCCESS;
