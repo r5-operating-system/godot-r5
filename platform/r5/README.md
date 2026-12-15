@@ -19,7 +19,9 @@ Step G5: the Compatibility renderer (OpenGL).
 
 Step E1: the editor and the project manager with their own windows: each Godot window is a `BWindow`. `shell_open()`, the Trash, the system fonts, light or dark, and Haiku's Terminal for "Open in Terminal". QEMU round 6: E0 and E1 pass; the windows, popups, fonts, theme, Trash and `shell_open()` work, and the project manager and the editor start without errors or warnings.
 
-Step E2: Play runs the project as a second program in its own window, with the debugger; Stop ends it. Not yet tested in QEMU.
+Step E2: Play runs the project as a second program in its own window, with the debugger; Stop ends it. QEMU round 3: E2 passes.
+
+Step E3: the R5 export preset. The editor, on any system, exports a game as an R5 package (`.hpkg`) or as a program with its `.pck`. Not yet tested in QEMU.
 
 Step E0: the editor builds (`target=editor`) and imports and exports a project headless. Threads get a 1 MiB stack, files dropped from Tracker reach Godot, and Godot hears when the program becomes the active one.
 
@@ -111,6 +113,18 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 ## Folders
 
 `DirAccessR5` (`dir_access_r5.h`) is Godot's Unix folder access with Haiku's own `create_directory()` for `make_dir_recursive()`, the way `platform/android` overrides that call. Godot's version calls `mkdir()` for every level from `/` and accepts only `EEXIST` for a level that exists, but Haiku's file systems check write permission on the parent first, so `mkdir("/boot/home/users")` gives `EACCES` to a normal user.
+
+## Export
+
+`export/` is the R5 export preset (`EditorExportPlatformR5`), built into every editor like the other platforms' exporters. It exports either a folder (the program and its `.pck`, as the Linux preset does) or, for a path that ends in `.hpkg`, an R5 package:
+
+- `apps/<Game>/<Game>`, the `.pck` beside it (or in the program, with "Embed PCK") and any GDExtension libraries; `data/deskbar/menu/Applications/<Game>`, a link to the program, so the game is in the Deskbar menu; and `.PackageInfo`, as Haiku's packages have it.
+- The program gets `BEOS:APP_SIG`, `BEOS:TYPE`, `BEOS:APP_FLAGS` and `BEOS:APP_VERSION` as file attributes in the package, which `BAppFileInfo` reads like resources, so the program file stays the template byte for byte. The signature defaults to `application/x-vnd.godot-<name>`; the template's window code uses it (`r5_window.cpp`).
+- The package attributes come from the preset (name, version, summary, description, vendor, packager, copyright, licence, requires), with the project's name, version and description where a field is empty. A package needs a vendor, a copyright and a licence (Haiku's `BPackageInfo::InitCheck()`); the preset warns while they are empty. It provides `<name> = <version>` and `app:<name>`. It requires `haiku >= r1~beta6_r5_10103` unless the preset says otherwise: the R5 the template's libraries come from.
+- `hpkg_writer.cpp` writes the package itself (owner's choice 3, `docs/design/GODOT-EDITOR.md`), so the editor on Windows, Linux, macOS and R5 writes the same package. It is written from Haiku's description of the format (`docs/develop/packages/FileFormat.rst`, format 2.1) and checked against Haiku's reader (`src/kits/package/hpkg`), with no Haiku code in it: a header, a heap of 64 KiB chunks compressed with zlib where that is smaller, the file data, then the table of contents and the package attributes, inline strings only.
+- Templates: `r5_debug.<arch>` and `r5_release.<arch>`. On R5 the exporter looks in `/boot/system/data/godot/export_templates/<version>/` (where the templates package will put them) before the person's own export templates folder.
+- When the editor runs on R5, the preset's "Run on this computer" exports the game to a temporary folder and starts it with the debugger.
+- Not done: the game's icon (a project's icon is a PNG or SVG, R5 program icons are HVIF; until a converter exists the package uses the system's program icon), debug symbols and a console wrapper (both options are hidden).
 
 ## Changes outside this folder
 
