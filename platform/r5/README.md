@@ -78,7 +78,9 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 
 ## The program and its threads
 
-- `shell_open()` runs Haiku's `open` (a path or `file://` URL opens with the file's preferred program, a folder in Tracker; another URL with the program for its scheme), as the Linux port runs `xdg-open`. `move_to_trash()` runs Haiku's `trash`, which writes the original place, so Tracker can put it back. A failure says whether the command could not be started or what it exited with.
+- `shell_open()` runs Haiku's `open` (a path or `file://` URL opens with the file's preferred program, a folder in Tracker; another URL with the program for its scheme), as the Linux port runs `xdg-open`. `move_to_trash()` runs Haiku's `trash`, which writes the original place, so Tracker can put it back. Both run by their full path in the system's bin folder (`B_SYSTEM_BIN_DIRECTORY`). A failure says whether the command could not be started or what it exited with.
+- `PATH`: Haiku's `execvp()` has no default when `PATH` is not set, so a program started without it (a launch_daemon job, and on R5 for now Tracker and Deskbar, r5os issue #5530) could not start a command by its bare name. `OS_R5::initialize()` then sets the `PATH` that `/system/boot/SetupEnvironment` gives a desktop session, built with `find_directory()` and without `.`.
+- Mouse passthrough: an empty region (every new sub-window gets one) is the normal window. A real region has no counterpart in app_server, which has no input region for a window; it is reported once and the whole window takes the mouse.
 - System fonts: the faces in the four font folders app_server reads (`B_SYSTEM_FONTS_DIRECTORY` and the others), read once with Godot's own FreeType; Haiku has no public call that gives a font's file. `sans-serif`, `serif` and `monospace` are the Noto families, Haiku's defaults.
 - Light or dark comes from the panel background (`ui_color(B_PANEL_BACKGROUND_COLOR)`), the accent colour from the control highlight; `B_COLORS_UPDATED` tells Godot when they change.
 

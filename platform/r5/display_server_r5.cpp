@@ -700,6 +700,18 @@ void DisplayServerR5::window_set_drop_files_callback(const Callable &p_callable,
 	wd.drop_files_callback = p_callable;
 }
 
+// Window::_make_window() sets the region of every new sub-window, most of
+// them empty: an empty region is the normal window and needs nothing. A
+// window that lets clicks through to what is below has no counterpart in
+// app_server (no input region for a window, like X11's ShapeInput), so a
+// real region is only reported, once.
+void DisplayServerR5::window_set_mouse_passthrough(const Vector<Vector2> &p_region, DisplayServerEnums::WindowID p_window) {
+	ERR_FAIL_COND(!windows.has(p_window));
+	if (!p_region.is_empty()) {
+		WARN_PRINT_ONCE("R5: a mouse passthrough region is not supported; the whole window takes the mouse.");
+	}
+}
+
 void DisplayServerR5::window_set_title(const String &p_title, DisplayServerEnums::WindowID p_window) {
 	ERR_FAIL_COND(!windows.has(p_window));
 	WindowData &wd = windows[p_window];

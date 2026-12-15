@@ -25,6 +25,8 @@ enum R5PlatformFolder {
 	R5_PLATFORM_FOLDER_SYSTEM_NONPACKAGED_FONTS,
 	R5_PLATFORM_FOLDER_USER_FONTS,
 	R5_PLATFORM_FOLDER_USER_NONPACKAGED_FONTS,
+	// Haiku's commands (trash, open, ...): /boot/system/bin.
+	R5_PLATFORM_FOLDER_SYSTEM_BIN,
 };
 
 // The folder's path, UTF-8, into p_buffer. False when the system does not
@@ -43,6 +45,13 @@ enum R5PlatformCreateResult {
 // Haiku's create_directory() (Directory.h): makes p_path and every missing
 // folder above it, mode 0775 like Godot's make_dir().
 R5PlatformCreateResult r5_platform_create_directory(const char *p_path);
+
+// The PATH that /system/boot/SetupEnvironment gives a desktop session, from
+// find_directory() and without ".": the person's bin and apps folders,
+// then the system's (only the system's in safe mode, as there). For a
+// program started without PATH, so execvp() finds a bare command name
+// (Haiku's execvp() has no default, libroot's __look_up_in_path()).
+bool r5_platform_default_path(char *p_buffer, size_t p_size);
 
 // Bytes of memory from get_system_info(): all, unused, and unused plus
 // free swap.

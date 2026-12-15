@@ -13,6 +13,7 @@
 
 #include <sys/stat.h>
 
+#include <cstdlib>
 #include <cstring>
 
 static bool _copy_path(const char *p_path, char *p_buffer, size_t p_size) {
@@ -75,6 +76,8 @@ bool r5_platform_find_folder(R5PlatformFolder p_folder, char *p_buffer, size_t p
 			return _find_directory(B_USER_FONTS_DIRECTORY, p_buffer, p_size);
 		case R5_PLATFORM_FOLDER_USER_NONPACKAGED_FONTS:
 			return _find_directory(B_USER_NONPACKAGED_FONTS_DIRECTORY, p_buffer, p_size);
+		case R5_PLATFORM_FOLDER_SYSTEM_BIN:
+			return _find_directory(B_SYSTEM_BIN_DIRECTORY, p_buffer, p_size);
 	}
 	return false;
 }
@@ -111,4 +114,49 @@ R5PlatformCreateResult r5_platform_create_directory(const char *p_path) {
 		default:
 			return R5_PLATFORM_CREATE_FAILED;
 	}
+}
+
+bool r5_platform_default_path(char *p_buffer, size_t p_size) {
+	// The order of SetupEnvironment's PATH.
+	static const directory_which kUser[] = {
+		B_USER_NONPACKAGED_BIN_DIRECTORY,
+		B_USER_BIN_DIRECTORY,
+		B_USER_APPS_DIRECTORY,
+	};
+	static const directory_which kSystem[] = {
+		B_SYSTEM_NONPACKAGED_BIN_DIRECTORY,
+		B_SYSTEM_BIN_DIRECTORY,
+		B_SYSTEM_APPS_DIRECTORY,
+		B_SYSTEM_PREFERENCES_DIRECTORY,
+	};
+	if (p_buffer == nullptr || p_size == 0) {
+		return false;
+	}
+	p_buffer[0] = '\0';
+	size_t length = 0;
+	auto append = [&](directory_which p_which) {
+		BPath path;
+		if (find_directory(p_which, &path) != B_OK) {
+			return;
+		}
+		const size_t add = strlen(path.Path()) + (length > 0 ? 1 : 0);
+		if (length + add + 1 > p_size) {
+			return;
+		}
+		if (length > 0) {
+			p_buffer[length++] = ':';
+		}
+		strcpy(p_buffer + length, path.Path());
+		length += strlen(path.Path());
+	};
+	const char *safemode = getenv("SAFEMODE");
+	if (safemode == nullptr || strcmp(safemode, "yes") != 0) {
+		for (const directory_which which : kUser) {
+			append(which);
+		}
+	}
+	for (const directory_which which : kSystem) {
+		append(which);
+	}
+	return length > 0;
 }
