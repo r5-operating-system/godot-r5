@@ -40,7 +40,7 @@ def get_opts():
         ),
         (
             "r5_lib_path",
-            "Folder(s) with R5's own libraries (libr5storage.so, libr5game.so), separated by ':'",
+            "Folder(s) with R5's own libraries (libr5storage.so, libr5game.so, libr5power.so), separated by ':'",
             os.environ.get("R5_LIB_PATH", ""),
         ),
         (
@@ -132,7 +132,8 @@ def configure(env: "SConsEnvironment"):
     # libgame: set_mouse_position() (<WindowScreen.h>), for the captured
     # and confined pointer. libr5game: game controllers (BGameController).
     # libmedia: BSoundPlayer and BMediaRecorder (sound, step G3).
-    env.Append(LIBS=["network", "bsd", "gnu", "be", "game", "media", "r5storage", "r5game"])
+    # libr5power: the Power Kit's BPowerHold, which keeps the screen on.
+    env.Append(LIBS=["network", "bsd", "gnu", "be", "game", "media", "r5storage", "r5game", "r5power"])
 
     if env["opengl3"]:
         # libGL: BGLView (step G5). Godot's glad loads the GL functions from
