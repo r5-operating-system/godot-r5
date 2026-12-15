@@ -121,14 +121,15 @@ class DisplayServerR5 : public DisplayServer {
 	void _handle_window_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event);
 	// force_process_and_drop_events(): while the game stands at a breakpoint
 	// the debugger empties the queues; input is thrown away, and the window
-	// state (place, focus, close, minimised, shown) waits in held_events
-	// until the game runs again.
+	// state (the last place, whether the pointer is over it, focus, close,
+	// minimised, shown) waits in held_events until the game runs again.
 	bool drop_events = false;
 	struct HeldEvent {
 		DisplayServerEnums::WindowID window = DisplayServerEnums::INVALID_WINDOW_ID;
 		r5_platform::WindowEvent event;
 	};
 	Vector<HeldEvent> held_events;
+	void _hold_window_event(DisplayServerEnums::WindowID p_window, const r5_platform::WindowEvent &p_event, bool p_last_only);
 
 	bool mouse_process_popups();
 	void popup_open(DisplayServerEnums::WindowID p_window);

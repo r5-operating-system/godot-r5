@@ -53,6 +53,17 @@ R5PlatformCreateResult r5_platform_create_directory(const char *p_path);
 // (Haiku's execvp() has no default, libroot's __look_up_in_path()).
 bool r5_platform_default_path(char *p_buffer, size_t p_size);
 
+// Starts a program as execvp() would, without copying this one: with
+// load_image(), suspended, then resume_thread(). A name without "/" is
+// looked up in PATH as libroot's __look_up_in_path() does (a regular,
+// executable file); load_image() then gets that path as argv[0], the other
+// arguments as they are. The new team gets this program's environment and
+// every descriptor that is not close-on-exec. p_own_group: setpgid() gives it
+// a process group of its own before it runs; r_group_error is then the errno
+// of a failed setpgid(), else 0. Returns the team id, or a negative Haiku
+// error (strerror() reads it).
+int32_t r5_platform_spawn(const char *const *p_argv, bool p_own_group, int *r_group_error);
+
 // Bytes of memory from get_system_info(): all, unused, and unused plus
 // free swap.
 bool r5_platform_memory(uint64_t *r_physical, uint64_t *r_free, uint64_t *r_available);
