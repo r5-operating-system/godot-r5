@@ -32,8 +32,8 @@ From a Linux host with a Haiku x86_64 cross toolchain and R5's libraries (r5os: 
 ```sh
 scons platform=r5 target=template_debug arch=x86_64 \
 	r5_cross_tools=<haiku>/generated.x86_64/cross-tools-x86_64 \
-	r5_lib_path=<folder with libr5storage.so>:<folder with libr5game.so> \
-	r5_include_path=<r5os>/distro/storage:<r5os>/distro/game/lib \
+	r5_lib_path=<folder with libr5storage.so>:<folder with libr5game.so>:<folder with libr5power.so> \
+	r5_include_path=<r5os>/distro/storage:<r5os>/distro/game/lib:<r5os>/distro/power/lib \
 	r5_gl_include_path=<mesa package>/develop/headers/os/opengl \
 	disable_path_overrides=no module_raycast_enabled=no
 ```
@@ -84,7 +84,7 @@ The view gets the input on its BWindow thread and queues it like the window's ev
 
 - `shell_open()` runs Haiku's `open` (a path or `file://` URL opens with the file's preferred program, a folder in Tracker; another URL with the program for its scheme), as the Linux port runs `xdg-open`. `move_to_trash()` runs Haiku's `trash`, which writes the original place, so Tracker can put it back. Both run by their full path in the system's bin folder (`B_SYSTEM_BIN_DIRECTORY`). `move_to_trash()` takes only an absolute path, and `shell_open()` refuses a target that starts with `-`: `trash` reads `--empty`, `--list` and `--restore` as its first argument, and neither command knows `--`. A failure says whether the command could not be started or what it exited with.
 - `PATH`: Haiku's `execvp()` has no default when `PATH` is not set, so a program started without it (a launch_daemon job, and on R5 for now Tracker and Deskbar, r5os issue #5530) could not start a command by its bare name. `OS_R5::initialize()` then sets the `PATH` that `/system/boot/SetupEnvironment` gives a desktop session, built with `find_directory()` and without `.`.
-- Keeping the screen on: Haiku and R5 have no call for a program to hold off the screen saver (r5os issue #5531), so `screen_set_keep_on()` is a quiet no-op and `screen_is_kept_on()` is false, as in the web and headless display servers.
+- Keeping the screen on: `screen_set_keep_on(true)` takes a hold of R5's Power Kit (`BPowerKit::BPowerHold` with `B_HOLD_DISPLAY_ON`, `libr5power.so`, through `r5_platform_hold_screen_on()` in `r5_system.cpp`), so the screen saver and display off wait while the game runs. Settings › Power shows the project's name as the reason. The display server starts with the project setting `display/window/energy_saving/keep_screen_on` (on by default), as on Linux and Windows. Without the power service (Safe mode) the call does nothing and `screen_is_kept_on()` stays false. The power service drops the hold when the program quits.
 - Upstream fix in `editor/editor_log.cpp`: an error or warning that reaches the Output panel before its first theme change added a null icon (`Condition "p_image.is_null()"` from `RichTextLabel::add_image()`). The icon is now skipped until the theme sets it. To be offered to Godot.
 - Mouse passthrough: an empty region (every new sub-window gets one) is the normal window. A real region has no counterpart in app_server, which has no input region for a window; it is reported once and the whole window takes the mouse.
 - System fonts: the faces in the four font folders app_server reads (`B_SYSTEM_FONTS_DIRECTORY` and the others), read once with Godot's own FreeType; Haiku has no public call that gives a font's file. `sans-serif`, `serif` and `monospace` are the Noto families, Haiku's defaults.
