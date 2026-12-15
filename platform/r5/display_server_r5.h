@@ -8,6 +8,10 @@
 #include "core/templates/list.h"
 #include "servers/display/display_server.h"
 
+// The window events, held while the game stands at a breakpoint
+// (held_events). Standard C++ only, no Haiku headers.
+#include "r5_window.h"
+
 class InputEvent;
 class InputEventWithModifiers;
 class NativeMenu;
@@ -16,11 +20,6 @@ class NativeMenu;
 class RenderingDevice;
 class RenderingContextDriver;
 #endif
-
-namespace r5_platform {
-class Window;
-struct WindowEvent;
-}
 
 // The display server of R5: each Godot window is a BWindow with one BView,
 // drawn with Vulkan through VK_RFIVE_view_surface (FEATURE_SUBWINDOWS, step

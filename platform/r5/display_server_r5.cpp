@@ -1467,16 +1467,16 @@ void DisplayServerR5::_handle_window_event(DisplayServerEnums::WindowID p_window
 			_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_FOCUS_OUT);
 		} break;
 		case r5_platform::WINDOW_EVENT_KEY: {
-			_key_event(p_window, event);
+			_key_event(p_window, p_event);
 		} break;
 		case r5_platform::WINDOW_EVENT_MOUSE_MOTION: {
-			_mouse_motion_event(p_window, event);
+			_mouse_motion_event(p_window, p_event);
 		} break;
 		case r5_platform::WINDOW_EVENT_MOUSE_BUTTON: {
-			_mouse_button_event(p_window, event);
+			_mouse_button_event(p_window, p_event);
 		} break;
 		case r5_platform::WINDOW_EVENT_MOUSE_WHEEL: {
-			_mouse_wheel_event(p_window, event);
+			_mouse_wheel_event(p_window, p_event);
 		} break;
 		case r5_platform::WINDOW_EVENT_MOUSE_ENTER: {
 			_send_window_event(wd, DisplayServerEnums::WINDOW_EVENT_MOUSE_ENTER);
