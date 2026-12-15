@@ -71,3 +71,12 @@ int32_t r5_platform_spawn(const char *const *p_argv, bool p_own_group, int *r_gr
 // Bytes of memory from get_system_info(): all, unused, and unused plus
 // free swap.
 bool r5_platform_memory(uint64_t *r_physical, uint64_t *r_free, uint64_t *r_available);
+
+// Keeps the screen on (no screen saver, no display off) while the hold
+// lives: R5's Power Kit, BPowerKit::BPowerHold with B_HOLD_DISPLAY_ON
+// (libr5power, <PowerRoster.h>). p_reason is the line Settings > Power
+// shows. Returns the hold, or nullptr when the power service is not there
+// (Safe mode) or refuses it (too many holds).
+void *r5_platform_hold_screen_on(const char *p_reason);
+// Ends a hold from r5_platform_hold_screen_on(); nullptr is fine.
+void r5_platform_release_screen_on(void *p_hold);
