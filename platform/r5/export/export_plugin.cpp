@@ -67,10 +67,12 @@
 // SPDX-License-Identifier: MIT
 namespace {
 
+#ifdef R5_ENABLED
 // Where the R5 templates package (step E4) puts the templates, under the
 // system's data folder; looked at before the person's own
 // export_templates folder, and only on R5.
 const char *R5_PACKAGE_TEMPLATES = "godot/export_templates";
+#endif
 
 // The R5 the template's libraries (libbe, libr5storage, libr5game) are
 // from, OpenGL (the template links libGL.so.1) and the Vulkan loader (the
