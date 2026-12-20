@@ -143,21 +143,11 @@ def configure(env: "SConsEnvironment"):
 
     ## Link-time optimization
 
-    # production=yes asks for lto=auto, as Godot's own release builds do.
-    # R5's compiler is GCC, so "auto" is full LTO, as in
-    # platform/linuxbsd/detect.py; ThinLTO needs LLVM. The archives need
-    # GCC's LTO-aware ar and ranlib.
+    # R5 builds without link-time optimization (r5os docs/64BIT.md; Mesa
+    # advises against it too). production=yes asks for lto=auto; on R5 that
+    # is none, and an explicit lto=full or lto=thin is refused.
     if env["lto"] == "auto":
-        env["lto"] = "full"
-    if env["lto"] == "thin":
-        print_error("R5: ThinLTO needs LLVM; R5's compiler is GCC. Use lto=full.")
+        env["lto"] = "none"
+    if env["lto"] != "none":
+        print_error("R5: builds without link-time optimization; use lto=none.")
         sys.exit(255)
-    if env["lto"] == "full":
-        env.Append(CCFLAGS=["-flto"])
-        if env.GetOption("num_jobs") > 1:
-            env.Append(LINKFLAGS=["-flto=" + str(env.GetOption("num_jobs"))])
-        else:
-            env.Append(LINKFLAGS=["-flto"])
-        tool_prefix = os.path.join(cross, "bin", "x86_64-unknown-haiku-") if cross else ""
-        env["AR"] = tool_prefix + "gcc-ar"
-        env["RANLIB"] = tool_prefix + "gcc-ranlib"
