@@ -140,3 +140,24 @@ def configure(env: "SConsEnvironment"):
         # it with dlopen()/dlsym() (gladLoaderLoadGL()).
         env.Append(CPPDEFINES=["GLES3_ENABLED"])
         env.Append(LIBS=["GL"])
+
+    ## Link-time optimization
+
+    # production=yes asks for lto=auto, as Godot's own release builds do.
+    # R5's compiler is GCC, so "auto" is full LTO, as in
+    # platform/linuxbsd/detect.py; ThinLTO needs LLVM. The archives need
+    # GCC's LTO-aware ar and ranlib.
+    if env["lto"] == "auto":
+        env["lto"] = "full"
+    if env["lto"] == "thin":
+        print_error("R5: ThinLTO needs LLVM; R5's compiler is GCC. Use lto=full.")
+        sys.exit(255)
+    if env["lto"] == "full":
+        env.Append(CCFLAGS=["-flto"])
+        if env.GetOption("num_jobs") > 1:
+            env.Append(LINKFLAGS=["-flto=" + str(env.GetOption("num_jobs"))])
+        else:
+            env.Append(LINKFLAGS=["-flto"])
+        tool_prefix = os.path.join(cross, "bin", "x86_64-unknown-haiku-") if cross else ""
+        env["AR"] = tool_prefix + "gcc-ar"
+        env["RANLIB"] = tool_prefix + "gcc-ranlib"

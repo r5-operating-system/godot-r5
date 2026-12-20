@@ -44,6 +44,8 @@ The build needs R5's `vulkan_r5.h` in `thirdparty/vulkan/include/vulkan/` next t
 
 `module_raycast_enabled=no`: Embree does not know Haiku yet (it sets its `__UNIX__` paths only for Linux, FreeBSD, Cygwin and macOS, `thirdparty/embree/common/sys/platform.h`). Without it occlusion culling is not available.
 
+`production=yes` builds what R5 ships to people, as Godot's own release builds: no debug symbols and full link-time optimization (`lto=auto` is `full`, because R5's compiler is GCC; the archives go through GCC's `gcc-ar` and `gcc-ranlib`). `target=editor` and `target=template_debug` keep Godot's debug features (`DEBUG_ENABLED`, `SConstruct`), so a game run from the editor or exported with the debug template shows "(DEBUG)" after its name in the window title (`main/main.cpp`, `scene/main/window.cpp`), as on every platform; the release template does not.
+
 ## The windows
 
 `DisplayServerR5` (`display_server_r5.h`) keeps a list of windows, as `DisplayServerX11` does: each Godot window is a `BWindow` with one `BView` and its own Vulkan surface (`FEATURE_SUBWINDOWS`). With OpenGL there is one window and Godot draws its sub-windows inside it, as on Android: each `BGLView` has its own context, and the Compatibility renderer wants one for all windows. `--single-window` and the project setting `display/window/subwindows/embed_subwindows` also keep everything in one window. The Haiku side is in `r5_window.cpp`.
