@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/os/mutex.h"
+#include "core/templates/safe_refcount.h"
 #include "servers/rendering/rendering_device.h"
 
 // Helper class for automatically deferring compilation of a pipeline to a background task.
@@ -64,8 +65,12 @@ protected:
 	// by the editor or a simple game: on Lavapipe they held about 180 MiB
 	// (#5534). The first use waits for the build, as get_rid() already
 	// does while the background build runs.
+	// The effects call _start(), get_rid() and free() on the render thread.
+	// get_rid() reads the flag without the lock on every draw, so the flag
+	// is atomic; the mutex guards first_use and makes the build happen once
+	// should a call ever come from another thread.
 	CreationParameters first_use;
-	bool waits_for_first_use = false;
+	SafeFlag waits_for_first_use;
 	static inline BinaryMutex first_use_mutex;
 
 	void _create(const CreationParameters &c) {
@@ -81,7 +86,7 @@ protected:
 		if (RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU) {
 			MutexLock lock(first_use_mutex);
 			first_use = c;
-			waits_for_first_use = true;
+			waits_for_first_use.set();
 			return;
 		}
 		task = WorkerThreadPool::get_singleton()->add_template_task(this, &PipelineDeferredRD::_create, c, true, "PipelineCompilation");
@@ -132,12 +137,12 @@ public:
 
 	RID get_rid() {
 		_wait();
-		if (unlikely(waits_for_first_use)) {
+		if (unlikely(waits_for_first_use.is_set())) {
 			MutexLock lock(first_use_mutex);
-			if (waits_for_first_use) {
+			if (waits_for_first_use.is_set()) {
 				_create(first_use);
 				first_use = CreationParameters();
-				waits_for_first_use = false;
+				waits_for_first_use.clear();
 			}
 		}
 		return pipeline;
@@ -145,10 +150,10 @@ public:
 
 	void free() {
 		_wait();
-		{
+		if (waits_for_first_use.is_set()) {
 			MutexLock lock(first_use_mutex);
 			first_use = CreationParameters();
-			waits_for_first_use = false;
+			waits_for_first_use.clear();
 		}
 
 		if (pipeline.is_valid()) {
